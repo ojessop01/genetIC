@@ -1753,6 +1753,10 @@ public:
     Coordinate<T> centre;
     auto outputGenerators = getParticleGeneratorsForOutput();
 
+    // Supersampled levels interpolate the coarser fields at every particle; the cache saves rebuilding the
+    // interpolation stencil for neighbouring particles
+    fields::cache::enableInterpolationCaches<GridDataType>();
+
     switch (outputFormat) {
       case OutputFormat::gadget2:
       case OutputFormat::gadget3:
@@ -1795,6 +1799,8 @@ public:
       default:
         throw std::runtime_error("Unknown output format");
     }
+
+    fields::cache::disableInterpolationCaches<GridDataType>();
 
     logging::entry() << "Finished writing initial conditions" << endl;
 
