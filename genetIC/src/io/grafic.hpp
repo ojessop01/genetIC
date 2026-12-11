@@ -263,18 +263,14 @@ namespace io {
         files.emplace_back(thisGridFilename + "/ic_particle_ids");
         writeHeaderForGrid(files.back(), targetGrid);
 
-        
         std::string massError;
+        // Fill each slice in memory and write it with a single write call per file; creating a memory map per
+        // slice was slow on network file systems
+        std::vector<std::vector<float>> varSlices(idFile, std::vector<float>(targetGrid.size2));
+        std::vector<size_t> idSlice(targetGrid.size2);
+
         for (size_t i_z = 0; i_z < targetGrid.size; ++i_z) {
           pb.tick();
-
-          std::vector<tools::MemMapRegion<float>> varMaps;
-          for (size_t m = 0; m < idFile; ++m)
-            varMaps.push_back(files[m].getMemMapFortran<float>(targetGrid.size2));
-
-          tools::MemMapRegion<size_t> idMap =
-            files[idFile].getMemMapFortran<size_t>(targetGrid.size2);
-
 
 #pragma omp parallel for
         for (size_t i_y = 0; i_y < targetGrid.size; ++i_y) {
@@ -336,34 +332,38 @@ namespace io {
               }
 
               // CDM velocities
-              if (slot[0] >= 0) varMaps[slot[0]][file_index] = velcx;
-              if (slot[1] >= 0) varMaps[slot[1]][file_index] = velcy;
-              if (slot[2] >= 0) varMaps[slot[2]][file_index] = velcz;
+              if (slot[0] >= 0) varSlices[slot[0]][file_index] = velcx;
+              if (slot[1] >= 0) varSlices[slot[1]][file_index] = velcy;
+              if (slot[2] >= 0) varSlices[slot[2]][file_index] = velcz;
 
               // Baryon velocities
-              if (slot[3] >= 0) varMaps[slot[3]][file_index] = velbx;
-              if (slot[4] >= 0) varMaps[slot[4]][file_index] = velby;
-              if (slot[5] >= 0) varMaps[slot[5]][file_index] = velbz;
+              if (slot[3] >= 0) varSlices[slot[3]][file_index] = velbx;
+              if (slot[4] >= 0) varSlices[slot[4]][file_index] = velby;
+              if (slot[5] >= 0) varSlices[slot[5]][file_index] = velbz;
 
               // CDM Positions
-              if (slot[6] >= 0) varMaps[slot[6]][file_index] = posScaled.x;
-              if (slot[7] >= 0) varMaps[slot[7]][file_index] = posScaled.y;
-              if (slot[8] >= 0) varMaps[slot[8]][file_index] = posScaled.z;
+              if (slot[6] >= 0) varSlices[slot[6]][file_index] = posScaled.x;
+              if (slot[7] >= 0) varSlices[slot[7]][file_index] = posScaled.y;
+              if (slot[8] >= 0) varSlices[slot[8]][file_index] = posScaled.z;
 
               // Scalar Fields
-              if (slot[9] >= 0) varMaps[slot[9]][file_index] = deltab;
-              if (slot[10] >= 0) varMaps[slot[10]][file_index] = maskVal;
-              if (slot[11] >= 0) varMaps[slot[11]][file_index] = pvar;
-              if (slot[12] >= 0) varMaps[slot[12]][file_index] = deltac;
-              if (slot[13] >= 0) varMaps[slot[13]][file_index] = massc;
+              if (slot[9] >= 0) varSlices[slot[9]][file_index] = deltab;
+              if (slot[10] >= 0) varSlices[slot[10]][file_index] = maskVal;
+              if (slot[11] >= 0) varSlices[slot[11]][file_index] = pvar;
+              if (slot[12] >= 0) varSlices[slot[12]][file_index] = deltac;
+              if (slot[13] >= 0) varSlices[slot[13]][file_index] = massc;
               if (slot[14] >= 0)
-                varMaps[slot[14]][file_index] =
+                varSlices[slot[14]][file_index] =
                   static_cast<float>(tools::datatypes::real_part_if_complex((*gasTemperatureEvaluator)[i]));
 
               // CDM particle IDs
-              idMap[file_index] = global_index;
+              idSlice[file_index] = global_index;
             }
           }
+
+          for (size_t m = 0; m < idFile; ++m)
+            files[m].writeFortran(varSlices[m].data(), targetGrid.size2);
+          files[idFile].writeFortran(idSlice.data(), targetGrid.size2);
         }
         if (!massError.empty())
           throw std::runtime_error(massError);
