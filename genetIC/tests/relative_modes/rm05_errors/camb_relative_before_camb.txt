@@ -1,0 +1,7 @@
+# rm05: camb_relative before camb must fail with a clear message
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+zin     100
+camb_relative ../camb_rel_z100.dat 100

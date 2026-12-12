@@ -1,0 +1,21 @@
+# rm03 (from_z300): transport of the relative modes from the table redshift to z_IC=100
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+ns      0.966
+hubble  0.6732
+zin     100
+random_seed 20261111
+camb    ../camb_rel_z0.dat
+camb_relative ../camb_rel_z300.dat 300
+streaming_velocity on
+
+outdir  ./
+outname from_z300
+outformat grafic
+# linear-gas checks (PPT gas is tested in rm15)
+grafic_use_spt on
+
+base_grid 20.0 64
+done

@@ -83,9 +83,17 @@ namespace filters {
     using HighFilterType = filters::ComplementaryCovarianceFilterAdaptor<LowFilterType>;
   public:
 
+    /*! \param fromContext - the multi-level context to build filters for
+        \param ignoreCombinedFlag - if true, always build the filters used to combine levels, even if another
+               field has already been combined on this context. This is needed whenever more than one field is
+               combined (e.g. the matter field and the baryon-CDM relative fields): the first combination sets the
+               context's levelsAreCombined flag, which would otherwise hand every later field null filters and
+               zero its zoom levels.
+    */
     template<typename S>
-    explicit FilterFamily(const multilevelgrid::MultiLevelGridBase<T, S> &fromContext) {
-      if(fromContext.getLevelsAreCombined()) {
+    explicit FilterFamily(const multilevelgrid::MultiLevelGridBase<T, S> &fromContext,
+                          bool ignoreCombinedFlag = false) {
+      if(fromContext.getLevelsAreCombined() && !ignoreCombinedFlag) {
         // Output fields have been generated already...
         // Regard levels as independent. Strictly the filters should now be spatial, i.e. each grid
         // is used in its own domain of validity, but we assume we are only interested in the highest

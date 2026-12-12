@@ -1,0 +1,19 @@
+# rm05: streaming velocity with only a 7-column main table (default z_target = 0) must fail with a clear message
+Om      0.279
+Ol      0.721
+Ob      0.04
+s8      0.817
+ns      0.96
+hubble  0.701
+zin     99
+random_seed 1
+camb    ../../camb_transfer_kmax40_z0.dat
+streaming_velocity on
+
+outdir  ./
+outname err3
+outformat grafic
+# linear-gas checks (PPT gas is tested in rm15)
+grafic_use_spt on
+base_grid 20.0 16
+done

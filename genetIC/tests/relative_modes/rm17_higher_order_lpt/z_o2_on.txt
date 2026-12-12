@@ -1,0 +1,23 @@
+# rm17 (z_o2_on): relative modes on at lpt_order 2 on a x4 zoom (gas on the finest level)
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+ns      0.966
+hubble  0.6732
+zin     100
+random_seed 20261111
+camb    ../camb_rel_z0.dat
+camb_relative ../camb_rel_z100.dat 100
+streaming_velocity on
+lpt_order 2
+
+outdir  ./
+outname z_o2_on
+outformat gadgethdf
+
+base_grid 20.0 32
+centre 10 10 10
+select_sphere 1.5
+zoom_grid 4 32
+done

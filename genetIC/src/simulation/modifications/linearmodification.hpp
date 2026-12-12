@@ -56,6 +56,10 @@ namespace modifications {
       return r;
     }
 
+    const std::vector<size_t> &getFlaggedCellsFinestGrid() const {
+      return this->flaggedCellsFinestGrid;
+    }
+
   protected:
     std::shared_ptr<fields::ConstraintField<DataType>> covector; //!< Linear modification can be described as covectors.
     std::vector<size_t> flaggedCellsFinestGrid; //!< Linear modifications only use high-res information and extrapolate from there.
@@ -196,6 +200,10 @@ namespace modifications {
     VelocityModification(const multilevelgrid::MultiLevelGrid<DataType> &underlying_,
                          const cosmology::CosmologicalParameters<T> &cosmology_, int direction_) :
       OverdensityModification<DataType, T>(underlying_, cosmology_), direction(direction_) {};
+
+    int getDirection() const {
+      return direction;
+    }
 
   protected:
 

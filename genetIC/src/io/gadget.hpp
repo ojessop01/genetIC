@@ -215,8 +215,8 @@ namespace io {
       header3.nPartTotalHighWord[5] = (unsigned int) (npartTotal[5] >> 32);
       header3.flag_entropy_instead_u = 0; /*!< flags that IC-file contains entropy instead of u */
       header3.flag_doubleprecision = tools::datatypes::floatinfo<OutputFloatType>::doubleprecision;
-      header3.flag_ic_info = 1;
-      header3.lpt_scalingfactor = 0.f; /*!dummy value since we never use ic_info!=1 */
+      header3.flag_ic_info = (cosmology.lptOrder >= 2) ? 5 : 1; // 5 = FLAG_NORMALICS_2LPT, 1 = FLAG_ZELDOVICH_ICS
+      header3.lpt_scalingfactor = 0.f;
 
       if (npartTotal[0] > 0) { //options for baryons & special behavior
         header3.flag_sfr = 1;

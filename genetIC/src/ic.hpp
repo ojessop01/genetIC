@@ -10,13 +10,16 @@
 #include <limits>
 #include <iostream>
 #include <list>
-
+#include <cctype>
+#include <stdexcept>
+#include <sstream>
 
 #include "tools/numerics/vectormath.hpp"
 #include "tools/numerics/fourier.hpp"
 #include "tools/filesystem.h"
 #include "io/numpy.hpp"
 #include "cosmology/parameters.hpp"
+#include "cosmology/growth.hpp"
 #include "cosmology/camb.hpp"
 #include "simulation/window.hpp"
 #include "simulation/particles/species.hpp"
@@ -27,11 +30,13 @@
 #include "simulation/modifications/modificationmanager.hpp"
 #include "simulation/modifications/splice.hpp"
 #include "simulation/particles/multilevelgenerator.hpp"
+#include "simulation/particles/lpt.hpp"
 #include "simulation/particles/mapper/onelevelmapper.hpp"
 #include "simulation/particles/mapper/twolevelmapper.hpp"
 #include "simulation/particles/mapper/gasmapper.hpp"
 #include "simulation/particles/mapper/graficmapper.hpp"
 #include "simulation/particles/offsetgenerator.hpp"
+#include "simulation/particles/relativemodes.hpp"
 #include "tools/logging.hpp"
 #include "dummyic.hpp"
 
@@ -151,6 +156,32 @@ protected:
   //! Value of passive variable for refinement masks if needed
   T pvarValue = 1.0;
 
+  //! Baryon-CDM relative density mode (delta_bc in particle masses / grafic densities), off by default
+  bool isocurvatureEnabled = false;
+
+  //! Baryon-CDM relative velocity mode (v_bc added to velocities), off by default; implies isocurvatureEnabled
+  bool streamingVelocityEnabled = false;
+
+  //! grafic gas with relative modes: linear SPT (true) or monofonIC's PPT (false, default, as monofonIC grafic2)
+  bool graficUseSPT = false;
+
+  //! Reproduce monofonIC's conventions exactly (v_bc sign; PPT gas without v_bc / transport; SPT gas without delta_bc)
+  bool relativeModesMonofonicLegacy = false;
+
+  //! White noise with the constant-mode delta_bc transfer (legacy PPT gas amplitude only)
+  std::shared_ptr<fields::OutputField<GridDataType>> relativeDensityConstantField;
+  //! ... combined across levels
+  std::shared_ptr<particle::CombinedScalarField<GridDataType>> relativeDensityConstant;
+
+  //! White noise with the delta_bc transfer applied (only if isocurvatureEnabled)
+  std::shared_ptr<fields::OutputField<GridDataType>> relativeDensityField;
+  //! White noise with the v_bc transfer applied (only if streamingVelocityEnabled)
+  std::shared_ptr<fields::OutputField<GridDataType>> relativeVelocityField;
+  //! delta_bc combined across levels, ready for evaluation on output grids
+  std::shared_ptr<particle::CombinedScalarField<GridDataType>> relativeDensity;
+  //! Zeldovich generator on relativeVelocityField; its particle velocities are v_bc
+  std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> relativeVelocityGenerator;
+
   //! High-pass filtering scale defined for variance calculations
   T variance_filterscale = -1.0;
 
@@ -173,6 +204,28 @@ protected:
 
   //! Particle generators for each particle species.
   particle::SpeciesToGeneratorMap<GridDataType> pParticleGenerator;
+
+  //! Temporary total-matter (species::all) field and shared higher-order LPT fields when baryon_tf_on is active
+  std::shared_ptr<fields::OutputField<GridDataType>> pTotalMatterFieldForLPT = nullptr;
+  std::shared_ptr<particle::PrecomputedHigherOrderLPT<GridDataType, T>> pSharedHigherOrderLPT = nullptr;
+
+  //! Parameter file lines recorded by runInterpreter (used to pre-evaluate post-done calculate covectors)
+  std::vector<std::string> parameterFileLines;
+
+  //! Tracks which zoom levels have already been checked against the 4-coarse-cell higher-order LPT edge zone
+  std::vector<bool> zoomLevelHigherOrderEdgeChecked;
+
+  struct CachedCovectorValue {
+    std::string canonicalName;
+    std::vector<size_t> flaggedCells;
+    T filterScale;
+    bool isQuadratic;
+    T value;
+  };
+
+  //! Covector values evaluated in done() after applyModifications() and before write() combines levels
+  std::vector<CachedCovectorValue> cachedPostDoneCovectors;
+  bool doneHasCompleted = false;
 
   using FieldType = fields::Field<GridDataType>;
 
@@ -266,15 +319,79 @@ public:
   //! produces more accurate results for baryons than assuming they follow the same transfer function
   //! (which holds only at late times).
   void setUsingBaryons() {
-    throw std::runtime_error("Sorry, use of the baryon transfer function currently has a bug which makes it highly inaccurate. "
-                             "This is being fixed and in current versions it is disabled.");
+    logging::entry(logging::level::warning)
+      << "WARNING: Enabling separate baryon transfer function (baryon_tf_on). "
+      << "Note that CAMB transfer columns are rescaled uniformly using single-fluid growth." << std::endl;
     this->useBaryonTransferFunction = true;
+  }
+
+  //! Records parameter file lines from runInterpreter so done() can pre-evaluate post-done calculate covectors
+  void setParameterFileLines(const std::vector<std::string> &lines) {
+    this->parameterFileLines = lines;
   }
 
   //! Enable autopad (i.e. generation of thin layers of intermediate resolution particles around zoom regions)
   void setAutopad(size_t nCells) {
     this->autopad = nCells;
     this->updateParticleMapper();
+  }
+
+  //! Parse an on/off style flag
+  static bool parseOnOffFlag(std::string flag, const std::string &commandName) {
+    std::transform(flag.begin(), flag.end(), flag.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (flag == "1" || flag == "true" || flag == "on")
+      return true;
+    if (flag == "0" || flag == "false" || flag == "off")
+      return false;
+    throw std::runtime_error(commandName + " flag must be on/off (or true/false, 1/0)");
+  }
+
+  //! Enable the baryon-CDM relative density mode delta_bc (monofonIC-style mass perturbations)
+  void setIsocurvature(std::string flag) {
+    this->isocurvatureEnabled = parseOnOffFlag(flag, "isocurvature");
+    if (!this->isocurvatureEnabled && this->streamingVelocityEnabled)
+      throw std::runtime_error("streaming_velocity is on, which needs isocurvature on");
+    logging::entry() << "Baryon-CDM relative density (isocurvature) mode: "
+                     << (this->isocurvatureEnabled ? "enabled" : "disabled") << endl;
+  }
+
+  //! Enable the baryon-CDM relative velocity mode v_bc. Also enables the relative density mode, since the
+  //! decaying velocity mode feeds delta_bc (cf. monofonIC's DoBaryonVrel).
+  void setStreamingVelocity(std::string flag) {
+    this->streamingVelocityEnabled = parseOnOffFlag(flag, "streaming_velocity");
+    if (this->streamingVelocityEnabled)
+      this->isocurvatureEnabled = true;
+    // Fail early if the relative-mode table is already known to lack v_b-v_c (re-checked at output time)
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    // (only once camb_relative is known: a later camb_relative may still supply the column; checked again at output)
+    if (this->streamingVelocityEnabled && camb != nullptr && camb->hasRelativeModeTable() &&
+        !camb->relativeTableHasVelocity())
+      throw std::runtime_error("Streaming velocity needs a 13-column (post-2015) CAMB table with v_b-v_c "
+                               "(the camb table, or camb_relative if given)");
+    logging::entry() << "Baryon-CDM relative velocity (streaming) mode: "
+                     << (this->streamingVelocityEnabled ? "enabled (implies isocurvature on)" : "disabled") << endl;
+  }
+
+  //! grafic output with relative modes: gas density/velocity from linear SPT (on) or from PPT (off, the default)
+  void setGraficUseSPT(std::string flag) {
+    this->graficUseSPT = parseOnOffFlag(flag, "grafic_use_spt");
+    logging::entry() << "grafic gas with relative modes: " << (graficUseSPT ? "linear SPT" : "PPT (monofonIC default)")
+                     << endl;
+  }
+
+  //! Reproduce monofonIC's relative-mode conventions exactly, for comparisons with monofonIC output
+  void setRelativeModesMonofonicLegacy(std::string flag) {
+    this->relativeModesMonofonicLegacy = parseOnOffFlag(flag, "relative_modes_monofonic_legacy");
+    logging::entry() << "monofonIC legacy relative-mode conventions: " << (relativeModesMonofonicLegacy ? "on" : "off")
+                     << endl;
+  }
+
+  //! Use a separate CAMB transfer file, output at redshift z, for the baryon-CDM relative modes
+  void setRelativeModeCamb(std::string cambFilePath, T z) {
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    if (camb == nullptr)
+      throw std::runtime_error("camb_relative must come after the camb command");
+    camb->setRelativeModeTable(cambFilePath, z);
   }
 
   //! Enables outputting baryons on all levels, rather than only the deepest level.
@@ -287,6 +404,42 @@ public:
     // convert to km a^1/2 s^-1 (gadget units internally in code)
     T conversion = pow(cosmology.scalefactor, -0.5);
     velOffset = {vx * conversion, vy * conversion, vz * conversion};
+  }
+
+  //! Sets the Lagrangian Perturbation Theory order (1 = Zeldovich, 2 = 2LPT, 3 = 3LPT)
+  void setLPTOrder(int order) {
+    if (order < 1 || order > 3) {
+      throw std::runtime_error("lpt_order must be 1, 2, or 3");
+    }
+    cosmology.lptOrder = order;
+  }
+
+  //! Sets the dealiasing mode for higher-order LPT convolutions (none, truncate, orszag)
+  void setLPTDealias(std::string mode) {
+    auto parsed = cosmology::parseDealiasMode(mode);
+    cosmology.lptDealias = static_cast<int>(parsed);
+  }
+
+  //! Selects which 3LPT source terms are active (all, a/3a, b/3b, c/3c) -- primarily for testing
+  void setLPT3Term(std::string term) {
+    std::transform(term.begin(), term.end(), term.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (term == "all") {
+      cosmology.lpt3TermMask = 7;
+    } else if (term == "a" || term == "3a") {
+      cosmology.lpt3TermMask = 1;
+    } else if (term == "b" || term == "3b") {
+      cosmology.lpt3TermMask = 2;
+    } else if (term == "c" || term == "3c") {
+      cosmology.lpt3TermMask = 4;
+    } else {
+      throw std::runtime_error("Unknown lpt_3lpt_term '" + term + "' (expected all, a, b, or c)");
+    }
+  }
+
+  //! Enables uniform bulk-velocity correction so modified regions retain exact target mean velocity under 2LPT/3LPT
+  void setLPTFixVelocity() {
+    cosmology.lptFixVelocity = true;
   }
 
   //! Sets the sigma8 parameter.
@@ -462,13 +615,24 @@ public:
 
     // The edges of zooms regions carry numerical errors due to interpolation between levels (see Stopyra+ 2020)
     // Do not use them unless you know what you are doing.
-    int borderSafety = 3;
+    int borderSafety = (cosmology.lptOrder >= 2) ? 4 : 3;
+    const size_t newZoomLevel = multiLevelContext.getNumLevels();
+    if (cosmology.lptOrder >= 2) {
+      if (zoomLevelHigherOrderEdgeChecked.size() <= newZoomLevel) {
+        zoomLevelHigherOrderEdgeChecked.resize(newZoomLevel + 1, false);
+      }
+      zoomLevelHigherOrderEdgeChecked[newZoomLevel] = true;
+    }
     auto offsetBetweenOutputAndActualWindow = actualWindowAbove.getLowerCornerInclusive() - outputWindowAbove.getLowerCornerInclusive();
     for (auto cell_id : zoomParticleArray.back()) {
       auto coordinateOfCell = outputGridAbove.getCoordinateFromIndex(cell_id) - offsetBetweenOutputAndActualWindow;
       if (!zoomWindow.containsWithBorderSafety(coordinateOfCell, borderSafety)) {
-        logging::entry(logging::level::warning) << "WARNING: Opening a zoom where flagged particles are within " << borderSafety <<
-                  " pixels of the edge. This is prone to numerical errors." << std::endl;
+        if (cosmology.lptOrder >= 2) {
+          emitHigherOrderZoomEdgeWarning(borderSafety);
+        } else {
+          logging::entry(logging::level::warning) << "WARNING: Opening a zoom where flagged particles are within " << borderSafety <<
+                    " pixels of the edge. This is prone to numerical errors." << std::endl;
+        }
         break;
       }
     }
@@ -822,13 +986,47 @@ public:
   }
 
 
+  //! Build the baryon-CDM relative fields from (copies of) the white noise, which already carries any modifications
+  void prepareRelativeModeFields() {
+    if (cosmology.OmegaBaryons0 <= 0)
+      throw std::runtime_error("isocurvature / streaming_velocity need Ob > 0");
+    if (useBaryonTransferFunction)
+      throw std::runtime_error("isocurvature / streaming_velocity cannot be combined with baryon_tf_on: the relative "
+                               "modes already carry the baryon-CDM difference, and both species must take the "
+                               "total-matter displacement (Hahn, Rampf & Uhlemann 2021, Eq. 12)");
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    if (camb == nullptr)
+      throw std::runtime_error("isocurvature / streaming_velocity need a CAMB transfer function (camb command)");
+
+    camb->prepareRelativeModes(cosmology, streamingVelocityEnabled, relativeModesMonofonicLegacy);
+
+    relativeDensityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+    relativeDensityField->applyPowerSpectrumFor(particle::species::relative_density);
+    if (streamingVelocityEnabled) {
+      relativeVelocityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+      relativeVelocityField->applyPowerSpectrumFor(particle::species::relative_velocity);
+    }
+    if (relativeModesMonofonicLegacy && streamingVelocityEnabled && !graficUseSPT &&
+        outputFormat == io::OutputFormat::grafic) {
+      relativeDensityConstantField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+      relativeDensityConstantField->applyPowerSpectrumFor(particle::species::relative_density_constant);
+    }
+  }
+
   //! Applies appropriate power spectrum to all fields.
   virtual void applyPowerSpec() {
     // This only makes sense if our output field so far is white noise
     assert(outputFields[0]->getTransferType() == particle::species::whitenoise);
     assert(outputFields.size()==1);
 
+    if (isocurvatureEnabled)
+      prepareRelativeModeFields();
+
     if(useBaryonTransferFunction) {
+      if (cosmology.lptOrder >= 2) {
+        pTotalMatterFieldForLPT = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+        pTotalMatterFieldForLPT->applyPowerSpectrumFor(particle::species::all);
+      }
       // make a copy of the white noise field:
       outputFields.emplace_back(std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]));
       outputFields[1]->applyPowerSpectrumFor(particle::species::baryon);
@@ -1017,15 +1215,62 @@ public:
     }
   }
 
-  virtual void initialiseParticleGeneratorUsingField(particle::species species, fields::OutputField<GridDataType> & field) {
-    // in principle this could now be easily extended to slot in higher order PT or other
-    // methods of generating the particles from the fields
+  void emitHigherOrderZoomEdgeWarning(int borderSafety) const {
+    logging::entry(logging::level::warning)
+      << "WARNING: Opening a zoom where flagged particles are within " << borderSafety
+      << " coarse cells of the zoom edge, inside the higher-order LPT edge zone "
+      << "(~20-30% error in Psi_2 and Psi_3 within 1-2 coarse cells, falling to ~4% for 2LPT and ~8% for 3LPT beyond 3 coarse cells; "
+      << "keep at least 4 coarse cells between flagged particles and the zoom edge)." << std::endl;
+  }
 
-    using GridLevelGeneratorType = particle::ZeldovichParticleGenerator<GridDataType>;
+  //! Ensures every zoom level is checked against the 4-coarse-cell higher-order LPT edge zone, even if lpt_order >= 2 was set after zoom_grid
+  void checkHigherOrderZoomEdgeSafety() {
+    if (cosmology.lptOrder < 2) return;
+    const size_t nLevels = multiLevelContext.getNumLevels();
+    if (nLevels < 2) return;
+    if (zoomLevelHigherOrderEdgeChecked.size() < nLevels) {
+      zoomLevelHigherOrderEdgeChecked.resize(nLevels, false);
+    }
+    const int borderSafety = 4;
+    for (size_t level = 1; level < nLevels; ++level) {
+      if (zoomLevelHigherOrderEdgeChecked[level]) continue;
+      zoomLevelHigherOrderEdgeChecked[level] = true;
+      if (level - 1 >= zoomParticleArray.size() || zoomParticleArray[level - 1].empty()) continue;
+
+      const grids::Grid<T> &actualGridAbove = multiLevelContext.getGridForLevel(level - 1);
+      const grids::Grid<T> &outputGridAbove = multiLevelContext.getOutputGridForLevel(level - 1);
+      const grids::Grid<T> &fineGrid = multiLevelContext.getGridForLevel(level);
+
+      Window<int> actualWindowAbove = actualGridAbove.getWindow().convertPointToCell(actualGridAbove.cellSize);
+      Window<int> outputWindowAbove = outputGridAbove.getWindow().convertPointToCell(actualGridAbove.cellSize);
+      Window<int> zoomWindow = fineGrid.getWindow().convertPointToCell(actualGridAbove.cellSize);
+      zoomWindow -= actualWindowAbove.getLowerCornerInclusive();
+
+      auto offsetBetweenOutputAndActualWindow =
+        actualWindowAbove.getLowerCornerInclusive() - outputWindowAbove.getLowerCornerInclusive();
+      for (auto cell_id : zoomParticleArray[level - 1]) {
+        auto coordinateOfCell = outputGridAbove.getCoordinateFromIndex(cell_id) - offsetBetweenOutputAndActualWindow;
+        if (!zoomWindow.containsWithBorderSafety(coordinateOfCell, borderSafety)) {
+          emitHigherOrderZoomEdgeWarning(borderSafety);
+          break;
+        }
+      }
+    }
+  }
+
+  virtual void initialiseParticleGeneratorUsingField(particle::species species, fields::OutputField<GridDataType> & field) {
     using OffsetGeneratorType = particle::OffsetMultiLevelParticleGenerator<GridDataType>;
 
-    pParticleGenerator[species] = std::make_shared<
-      particle::MultiLevelParticleGenerator<GridDataType, GridLevelGeneratorType>>(field, cosmology, epsNorm);
+    if (cosmology.lptOrder <= 1) {
+      using GridLevelGeneratorType = particle::ZeldovichParticleGenerator<GridDataType>;
+      pParticleGenerator[species] = std::make_shared<
+        particle::MultiLevelParticleGenerator<GridDataType, GridLevelGeneratorType>>(field, cosmology, epsNorm);
+    } else {
+      using GridLevelGeneratorType = particle::LPTParticleGenerator<GridDataType>;
+      pParticleGenerator[species] = std::make_shared<
+        particle::MultiLevelParticleGenerator<GridDataType, GridLevelGeneratorType>>(
+          field, cosmology, epsNorm, pSharedHigherOrderLPT);
+    }
 
     Coordinate<GridDataType> posOffset;
 
@@ -1035,11 +1280,36 @@ public:
       posOffset = getOutputGrid(0)->wrapPoint(posOffset);
     }
 
+    Coordinate<GridDataType> effectiveVelOffset = velOffset;
+
+    if (cosmology.lptOrder >= 2 && cosmology.lptFixVelocity &&
+        !modificationManager.getAppliedVelocityTargets().empty()) {
+      const auto &finestGrid = multiLevelContext.getGridForLevel(multiLevelContext.getNumLevels() - 1);
+      auto eval = pParticleGenerator[species]->makeParticleEvaluatorForGrid(finestGrid);
+      for (const auto &vt : modificationManager.getAppliedVelocityTargets()) {
+        if (vt.flaggedCells.empty()) continue;
+        T sumV = T(0);
+        for (size_t id : vt.flaggedCells) {
+          auto p = eval->getParticleNoOffset(id);
+          sumV += tools::datatypes::real_part_if_complex(p.vel[vt.direction]) +
+                  tools::datatypes::real_part_if_complex(velOffset[vt.direction]);
+        }
+        T actualMean = sumV / static_cast<T>(vt.flaggedCells.size());
+        T shift = vt.target - actualMean;
+        const char axisChar = (vt.direction == 0) ? 'x' : ((vt.direction == 1) ? 'y' : 'z');
+        logging::entry() << "  LPT bulk-velocity correction (v" << axisChar
+                         << ", using particle-mean velocity over flagged cells): target = " << vt.target
+                         << ", uncorrected particle mean = " << actualMean
+                         << ", applying uniform shift = " << shift << endl;
+        effectiveVelOffset[vt.direction] += static_cast<GridDataType>(shift);
+      }
+    }
+
     const Coordinate<GridDataType> zeroCoord;
 
-    if (posOffset != zeroCoord || velOffset != zeroCoord) {
+    if (posOffset != zeroCoord || effectiveVelOffset != zeroCoord) {
       pParticleGenerator[species] = std::make_shared<OffsetGeneratorType>(pParticleGenerator[species], posOffset,
-                                                                          velOffset);
+                                                                          effectiveVelOffset);
     }
   }
 
@@ -1064,15 +1334,70 @@ public:
   //! Initialises the particle generators for all species, if not already done
   virtual void ensureParticleGeneratorInitialised() {
     assert(outputFields.size()>0);
+    if (cosmology.lptOrder >= 2) {
+      checkHigherOrderZoomEdgeSafety();
+    }
+
+    if (useBaryonTransferFunction && cosmology.lptOrder >= 2 &&
+        (pParticleGenerator.count(particle::dm) == 0 || pParticleGenerator.count(particle::baryon) == 0)) {
+      if (!pTotalMatterFieldForLPT) {
+        pTotalMatterFieldForLPT = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+        pTotalMatterFieldForLPT->applyTransferRatio(outputFields[0]->getTransferType(), particle::species::all);
+      }
+      pSharedHigherOrderLPT = particle::computeHigherOrderLPTFields<GridDataType, T>(
+        *pTotalMatterFieldForLPT, cosmology, /*combineInputOverdensity=*/false, /*logHeader=*/true);
+      pTotalMatterFieldForLPT.reset();
+    }
+
     ensureParticleGeneratorInitialised(particle::dm);
 
-    // If there is an appropriate field available, we use it for baryon output. If not, the baryon particle generator
-    // will just point back to the DM particle generator.
-    ensureParticleGeneratorInitialised(particle::baryon);
+    if (useBaryonTransferFunction && cosmology.lptOrder <= 1 &&
+        multiLevelContext.getNumLevels() >= 2 && pParticleGenerator.count(particle::baryon) == 0) {
+      // Ensure 1LPT baryon zoom generator also receives real multi-level filters before marking context combined
+      multiLevelContext.setLevelsAreCombined(false);
+      ensureParticleGeneratorInitialised(particle::baryon);
+      multiLevelContext.setLevelsAreCombined(true);
+    } else {
+      // If there is an appropriate field available, we use it for baryon output. If not, the baryon particle generator
+      // will just point back to the DM particle generator.
+      ensureParticleGeneratorInitialised(particle::baryon);
+    }
+
+    if (useBaryonTransferFunction && cosmology.lptOrder >= 2) {
+      if (multiLevelContext.getNumLevels() >= 2) {
+        multiLevelContext.setLevelsAreCombined(true);
+      }
+      pSharedHigherOrderLPT.reset();
+    }
 
     if(!useBaryonTransferFunction)
       assert(pParticleGenerator[particle::baryon]==pParticleGenerator[particle::dm]);
 
+    // Baryon-CDM relative modes, combined across levels in the same way as the matter field
+    if (relativeDensityField && !relativeDensity)
+      relativeDensity = std::make_shared<particle::CombinedScalarField<GridDataType>>(*relativeDensityField);
+    if (relativeDensityConstantField && !relativeDensityConstant)
+      relativeDensityConstant =
+        std::make_shared<particle::CombinedScalarField<GridDataType>>(*relativeDensityConstantField);
+    if (relativeVelocityField && !relativeVelocityGenerator)
+      relativeVelocityGenerator = std::make_shared<
+        particle::MultiLevelParticleGenerator<GridDataType, particle::ZeldovichParticleGenerator<GridDataType>>>(
+        *relativeVelocityField, cosmology, epsNorm);
+  }
+
+  //! Generators handed to the particle-format writers. With relative modes on, gas and gas-paired CDM particles get
+  //! m(1 + C delta_bc) and v + C v_bc (C = f_c for gas, -f_b for CDM); total-matter particles are unchanged.
+  particle::SpeciesToGeneratorMap<GridDataType> getParticleGeneratorsForOutput() {
+    if (!relativeDensity)
+      return pParticleGenerator;
+    using WrapperType = particle::RelativeModeMultiLevelParticleGenerator<GridDataType>;
+    const T fBaryon = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+    auto generators = pParticleGenerator;
+    generators[particle::dm] = std::make_shared<WrapperType>(pParticleGenerator[particle::dm], relativeDensity,
+                                                             relativeVelocityGenerator, fBaryon, false);
+    generators[particle::baryon] = std::make_shared<WrapperType>(pParticleGenerator[particle::baryon], relativeDensity,
+                                                                 relativeVelocityGenerator, fBaryon, true);
+    return generators;
   }
 
   //! Runs commands of a given parameter file to set up the input mapper
@@ -1291,26 +1616,27 @@ public:
 
     T boxlen = multiLevelContext.getGridForLevel(0).periodicDomainSize;
     Coordinate<T> centre;
+    auto outputGenerators = getParticleGeneratorsForOutput();
 
     switch (outputFormat) {
       case OutputFormat::gadget2:
       case OutputFormat::gadget3:
         gadget::save<float>(getOutputPath() + ".gadget", boxlen, *pMapper,
-                            pParticleGenerator,
+                            outputGenerators,
                             cosmology, static_cast<int>(outputFormat),
                             nGadgetFiles);
         break;
       case OutputFormat::gadgethdf:
-        gadgethdf::save<float>(getOutputPath(), boxlen, *pMapper, pParticleGenerator, cosmology,
+        gadgethdf::save<float>(getOutputPath(), boxlen, *pMapper, outputGenerators, cosmology,
                                nGadgetFiles);
         break;
       case OutputFormat::swift:
-        swift::save<float>(getOutputPath(), boxlen, *pMapper, pParticleGenerator, cosmology,
+        swift::save<float>(getOutputPath(), boxlen, *pMapper, outputGenerators, cosmology,
                                nGadgetFiles);
         break;
 
       case OutputFormat::tipsy:
-        tipsy::save(getOutputPath() + ".tipsy", boxlen, pParticleGenerator,
+        tipsy::save(getOutputPath() + ".tipsy", boxlen, outputGenerators,
                     pMapper, cosmology);
         break;
       case OutputFormat::grafic:
@@ -1323,7 +1649,11 @@ public:
         }
 
         grafic::save(getOutputPath() + ".grafic",
-                     pParticleGenerator, multiLevelContext, cosmology, pvarValue, centre,
+                     pParticleGenerator, multiLevelContext, cosmology,
+                     relativeDensity, relativeVelocityGenerator,
+                     io::grafic::RelativeModeGasOptions<GridDataType>{graficUseSPT, relativeModesMonofonicLegacy,
+                                                                      relativeDensityConstant},
+                     pvarValue, centre,
                      subsample, supersample, zoomParticleArray, outputFields);
         break;
       default:
@@ -1576,6 +1906,7 @@ public:
       aboveLevelGrid->getFlaggedCells(zoomParticleArrayLevelAbove);
       this->zoomParticleArray[level - 1] = zoomParticleArrayLevelAbove;
     }
+    zoomLevelHigherOrderEdgeChecked.clear();
     updateParticleMapper();
   }
 
@@ -1600,12 +1931,339 @@ public:
     logging::entry() << "Calculated chi^2 = " << std::setprecision(10) << val << " (dof = " << dof << ")" << std::endl;
   }
 
+protected:
+  static std::string canonicalModificationName(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+  }
+
+  void upsertCachedCovector(const std::string &cname,
+                            const std::vector<size_t> &flagged,
+                            T fscale,
+                            bool isQuad,
+                            T val) {
+    for (auto &entry : cachedPostDoneCovectors) {
+      if (entry.canonicalName == cname && entry.isQuadratic == isQuad &&
+          entry.flaggedCells == flagged && (!isQuad || entry.filterScale == fscale)) {
+        entry.value = val;
+        return;
+      }
+    }
+    cachedPostDoneCovectors.push_back({cname, flagged, fscale, isQuad, val});
+  }
+
+  bool lookupCachedCovector(const std::string &cname,
+                            const std::vector<size_t> &flagged,
+                            T fscale,
+                            bool isQuad,
+                            T &outVal) const {
+    for (const auto &entry : cachedPostDoneCovectors) {
+      if (entry.canonicalName == cname && entry.isQuadratic == isQuad &&
+          entry.flaggedCells == flagged && (!isQuad || entry.filterScale == fscale)) {
+        outVal = entry.value;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  //! Pre-evaluates and caches covector values of all applied linear modifications and any post-done calculate requests
+  //! while outputFields[0] is still uncombined white noise (in done(), after applyModifications() and before write()).
+  void cacheCovectorValuesBeforeWrite() {
+    cachedPostDoneCovectors.clear();
+    if (cosmology.lptOrder <= 1 || multiLevelContext.getNumLevels() == 0) {
+      return;
+    }
+
+    const auto &appliedLin = modificationManager.getAppliedLinearModifications();
+    if (!appliedLin.empty()) {
+      outputFields[0]->toFourier();
+      for (const auto &alm : appliedLin) {
+        T val = alm.modification->calculateCurrentValue(*outputFields[0]);
+        upsertCachedCovector(alm.canonicalName, alm.modification->getFlaggedCellsFinestGrid(), T(-1), false, val);
+      }
+    }
+
+    // Check whether the parameter file contains any `calculate` commands after `done`
+    size_t doneLineIdx = parameterFileLines.size();
+    bool hasPostDoneCalculate = false;
+    for (size_t i = 0; i < parameterFileLines.size(); ++i) {
+      std::istringstream iss(parameterFileLines[i]);
+      std::string tok;
+      if (!(iss >> tok) || tok[0] == '#' || tok[0] == '%') continue;
+      tok = canonicalModificationName(tok);
+      if (doneLineIdx == parameterFileLines.size()) {
+        if (tok == "done") {
+          doneLineIdx = i;
+        }
+      } else if (tok == "calculate") {
+        hasPostDoneCalculate = true;
+        break;
+      }
+    }
+
+    if (!hasPostDoneCalculate) {
+      return;
+    }
+
+    const size_t nLevels = multiLevelContext.getNumLevels();
+    const T savedX0 = x0, savedY0 = y0, savedZ0 = z0;
+    const T savedFilterScale = variance_filterscale;
+    std::vector<std::vector<size_t>> savedFlags(nLevels);
+    for (size_t lv = 0; lv < nLevels; ++lv) {
+      getOutputGrid(static_cast<int>(lv))->getFlaggedCells(savedFlags[lv]);
+    }
+
+    auto stripInlineComment = [](std::string s) {
+      for (size_t k = 0; k < s.size(); ++k) {
+        if (s[k] == '#' || s[k] == '%') {
+          return s.substr(0, k);
+        }
+      }
+      return s;
+    };
+
+    for (size_t i = doneLineIdx + 1; i < parameterFileLines.size(); ++i) {
+      std::istringstream iss(stripInlineComment(parameterFileLines[i]));
+      std::string cmd;
+      if (!(iss >> cmd)) continue;
+      cmd = canonicalModificationName(cmd);
+
+      if (cmd == "centre" || cmd == "center") {
+        T cx, cy, cz;
+        if (iss >> cx >> cy >> cz) setCentre(cx, cy, cz);
+      } else if (cmd == "centre_on" || cmd == "center_on") {
+        long pid;
+        if (iss >> pid) centreParticle(pid);
+      } else if (cmd == "select_sphere") {
+        float r;
+        if (iss >> r) selectSphere(r);
+      } else if (cmd == "select_ellipse") {
+        float a, b, c;
+        if (iss >> a >> b >> c) selectEllipse(a, b, c);
+      } else if (cmd == "select_cube") {
+        float s;
+        if (iss >> s) selectCube(s);
+      } else if (cmd == "select_nearest") {
+        selectNearest();
+      } else if (cmd == "expand_flagged_region") {
+        size_t nc;
+        if (iss >> nc) {
+          for (size_t lv = 0; lv < nLevels; ++lv) {
+            multiLevelContext.getGridForLevel(lv).expandFlaggedRegion(nc);
+          }
+        }
+      } else if (cmd == "id_file" || cmd == "idfile") {
+        std::string fn;
+        if (iss >> fn) {
+          clearCellFlags();
+          appendParticleIdFile(fn);
+          size_t lv = deepestLevelWithParticlesSelected();
+          Coordinate<T> c = multiLevelContext.getGridForLevel(lv).getFlaggedCellsCentre();
+          x0 = c.x; y0 = c.y; z0 = c.z;
+        }
+      } else if (cmd == "merge_id_file" || cmd == "append_idfile") {
+        std::string fn;
+        if (iss >> fn) {
+          appendParticleIdFile(fn);
+          size_t lv = deepestLevelWithParticlesSelected();
+          Coordinate<T> c = multiLevelContext.getGridForLevel(lv).getFlaggedCellsCentre();
+          x0 = c.x; y0 = c.y; z0 = c.z;
+        }
+      } else if (cmd == "filtering_scale") {
+        T fs;
+        if (iss >> fs) variance_filterscale = fs;
+      } else if (cmd == "calculate") {
+        std::string reqName;
+        if (iss >> reqName) {
+          std::string cname = canonicalModificationName(reqName);
+          bool isQuad = (cname == "variance");
+          std::vector<size_t> curFlagged;
+          if (!isQuad) {
+            multiLevelContext.getGridForLevel(nLevels - 1).getFlaggedCells(curFlagged);
+          }
+          T dummyVal = T(0);
+          if (!lookupCachedCovector(cname, curFlagged, isQuad ? variance_filterscale : T(-1), isQuad, dummyVal)) {
+            T val = tools::datatypes::real_part_if_complex(
+              modificationManager.calculateCurrentValueByName(reqName, variance_filterscale));
+            upsertCachedCovector(cname, curFlagged, isQuad ? variance_filterscale : T(-1), isQuad, val);
+          }
+        }
+      }
+    }
+
+    x0 = savedX0;
+    y0 = savedY0;
+    z0 = savedZ0;
+    variance_filterscale = savedFilterScale;
+    for (size_t lv = 0; lv < nLevels; ++lv) {
+      auto g = getOutputGrid(static_cast<int>(lv));
+      g->unflagAllCells();
+      g->flagCells(savedFlags[lv]);
+    }
+  }
+
+public:
   //! Calculate unmodified property for the dark matter field:
   virtual void calculate(std::string name) {
     initialiseRandomComponentIfUninitialised();
 
-    GridDataType val = modificationManager.calculateCurrentValueByName(name, this->variance_filterscale);
-    logging::entry() << name << ": calculated value = " << val << endl;
+    if (cosmology.lptOrder <= 1) {
+      GridDataType val = modificationManager.calculateCurrentValueByName(name, this->variance_filterscale);
+      logging::entry() << name << ": calculated value = " << val << endl;
+      return;
+    }
+
+    const std::string cname = canonicalModificationName(name);
+    const bool isQuad = (cname == "variance");
+    int modDir = -1;
+    bool isVelocityTarget = false;
+    bool isAngMomTarget = false;
+    if (cname == "vx") { modDir = 0; isVelocityTarget = true; }
+    else if (cname == "vy") { modDir = 1; isVelocityTarget = true; }
+    else if (cname == "vz") { modDir = 2; isVelocityTarget = true; }
+    else if (cname == "lx") { modDir = 0; isAngMomTarget = true; }
+    else if (cname == "ly") { modDir = 1; isAngMomTarget = true; }
+    else if (cname == "lz") { modDir = 2; isAngMomTarget = true; }
+
+    const auto &finestGrid = multiLevelContext.getGridForLevel(multiLevelContext.getNumLevels() - 1);
+    std::vector<size_t> flagged;
+    if (!isQuad) {
+      finestGrid.getFlaggedCells(flagged);
+      if (flagged.empty()) {
+        throw std::runtime_error("Linear modifications use exclusively information from the highest resolution grid "
+                                 "but no cells have been flagged on this grid.\n"
+                                 "Change flagged cells selection to use linear modifications.");
+      }
+    }
+
+    const bool wasCombined = multiLevelContext.getLevelsAreCombined();
+    T linearCovectorVal = T(0);
+    if (!doneHasCompleted && !wasCombined) {
+      linearCovectorVal = tools::datatypes::real_part_if_complex(
+        modificationManager.calculateCurrentValueByName(name, this->variance_filterscale));
+    } else {
+      if (!lookupCachedCovector(cname, flagged, isQuad ? this->variance_filterscale : T(-1), isQuad, linearCovectorVal)) {
+        linearCovectorVal = tools::datatypes::real_part_if_complex(
+          modificationManager.calculateCurrentValueByName(name, this->variance_filterscale));
+      }
+    }
+
+    if (!isVelocityTarget && !isAngMomTarget) {
+      logging::entry() << name << ": calculated value = " << linearCovectorVal << endl;
+      return;
+    }
+
+    // Build or reuse particle generator to evaluate exact 1st-order (f1) and full higher-order LPT particle means
+    std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> genToUse;
+    std::shared_ptr<fields::OutputField<GridDataType>> tempOutputField;
+    std::shared_ptr<particle::MultiLevelParticleGenerator<GridDataType, particle::LPTParticleGenerator<GridDataType>>> rawLPTGen;
+
+    if (pParticleGenerator.count(particle::dm) > 0) {
+      genToUse = pParticleGenerator[particle::dm];
+    } else {
+      tempOutputField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+      std::shared_ptr<particle::PrecomputedHigherOrderLPT<GridDataType, T>> tempSharedHO = nullptr;
+      if (useBaryonTransferFunction) {
+        auto tempAllField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+        if (tempAllField->getTransferType() == particle::species::whitenoise) {
+          tempAllField->applyPowerSpectrumFor(particle::species::all);
+        } else {
+          tempAllField->applyTransferRatio(tempAllField->getTransferType(), particle::species::all);
+        }
+        tempSharedHO = particle::computeHigherOrderLPTFields<GridDataType, T>(
+          *tempAllField, cosmology, /*combineInputOverdensity=*/false, /*logHeader=*/false);
+        tempAllField.reset();
+        if (tempOutputField->getTransferType() == particle::species::whitenoise) {
+          tempOutputField->applyPowerSpectrumFor(particle::species::dm);
+        }
+      } else {
+        if (tempOutputField->getTransferType() == particle::species::whitenoise) {
+          tempOutputField->applyPowerSpectrumFor(particle::species::all);
+        }
+      }
+      rawLPTGen = std::make_shared<
+        particle::MultiLevelParticleGenerator<GridDataType, particle::LPTParticleGenerator<GridDataType>>>(
+          *tempOutputField, cosmology, epsNorm, tempSharedHO);
+      multiLevelContext.setLevelsAreCombined(wasCombined);
+      genToUse = rawLPTGen;
+
+      Coordinate<GridDataType> effectiveVelOffset = velOffset;
+      const Coordinate<GridDataType> zeroCoord;
+      if (effectiveVelOffset != zeroCoord) {
+        genToUse = std::make_shared<particle::OffsetMultiLevelParticleGenerator<GridDataType>>(
+          genToUse, zeroCoord, effectiveVelOffset);
+      }
+    }
+
+    auto evalFull = genToUse->makeParticleEvaluatorForGrid(finestGrid);
+
+    // Also build a direct LPTParticleEvaluator (without uniform offset) to read pure 1st-order (f1) component
+    std::shared_ptr<particle::LPTParticleEvaluator<GridDataType, T>> evalLinLPT;
+    if (rawLPTGen) {
+      evalLinLPT = std::dynamic_pointer_cast<particle::LPTParticleEvaluator<GridDataType, T>>(
+        rawLPTGen->makeParticleEvaluatorForGrid(finestGrid));
+    } else {
+      // Unwrap OffsetEvaluator if present by reconstructing directly from level-0..N generators
+      std::vector<std::shared_ptr<fields::EvaluatorBase<GridDataType, T>>> fEvals;
+      const size_t nGenFields = pParticleGenerator[particle::dm]->getGeneratorForLevel(0).getGeneratedFields().size();
+      for (size_t fi = 0; fi < nGenFields; ++fi) {
+        std::vector<std::shared_ptr<fields::Field<GridDataType>>> across;
+        for (size_t lv = 0; lv < multiLevelContext.getNumLevels(); ++lv) {
+          across.push_back(pParticleGenerator[particle::dm]->getGeneratorForLevel(lv).getGeneratedFields()[fi]);
+        }
+        auto mlf = std::make_shared<fields::MultiLevelField<GridDataType>>(multiLevelContext, across);
+        fEvals.push_back(fields::makeEvaluator(*mlf, finestGrid));
+      }
+      const auto &gen0 = static_cast<const particle::LPTParticleGenerator<GridDataType, T> &>(
+        pParticleGenerator[particle::dm]->getGeneratorForLevel(0));
+      evalLinLPT = std::make_shared<particle::LPTParticleEvaluator<GridDataType, T>>(
+        fEvals, gen0.lptOrder, finestGrid, cosmology, gen0.growth, epsNorm);
+    }
+
+    T fullVal = T(0);
+    T linF1Val = T(0);
+    const T invN = T(1) / static_cast<T>(flagged.size());
+
+    if (isVelocityTarget) {
+      for (size_t id : flagged) {
+        auto pFull = evalFull->getParticleNoOffset(id);
+        auto pLin = evalLinLPT->getLinearParticleNoOffset(id);
+        fullVal += tools::datatypes::real_part_if_complex(pFull.vel[modDir]);
+        linF1Val += tools::datatypes::real_part_if_complex(pLin.vel[modDir]) +
+                    tools::datatypes::real_part_if_complex(velOffset[modDir]);
+      }
+      fullVal *= invN;
+      linF1Val *= invN;
+    } else {
+      const Coordinate<T> qCenter = finestGrid.getCentreWrapped(flagged);
+      const int d1 = (modDir + 1) % 3;
+      const int d2 = (modDir + 2) % 3;
+      for (size_t id : flagged) {
+        const Coordinate<T> q = finestGrid.getCentroidFromIndex(id);
+        // dq = q - qCenter (wrapped)
+        const Coordinate<T> dq = finestGrid.getWrappedOffset(q, qCenter);
+        auto pFull = evalFull->getParticleNoOffset(id);
+        auto pLin = evalLinLPT->getLinearParticleNoOffset(id);
+        const T vf1 = tools::datatypes::real_part_if_complex(pFull.vel[d1]);
+        const T vf2 = tools::datatypes::real_part_if_complex(pFull.vel[d2]);
+        const T vl1 = tools::datatypes::real_part_if_complex(pLin.vel[d1]) +
+                      tools::datatypes::real_part_if_complex(velOffset[d1]);
+        const T vl2 = tools::datatypes::real_part_if_complex(pLin.vel[d2]) +
+                      tools::datatypes::real_part_if_complex(velOffset[d2]);
+        fullVal += dq[d1] * vf2 - dq[d2] * vf1;
+        linF1Val += dq[d1] * vl2 - dq[d2] * vl1;
+      }
+      fullVal *= invN;
+      linF1Val *= invN;
+    }
+
+    logging::entry() << name << ": calculated value = " << linearCovectorVal << endl;
+    logging::entry() << name << ": particle mean over flagged cells (" << cosmology.lptOrder
+                     << "LPT, distinct from covector) = " << fullVal
+                     << " (first-order = " << linF1Val
+                     << ", higher-order shift = " << (fullVal - linF1Val) << ")" << endl;
   }
 
   //! Define a modification to be applied to the field
@@ -1648,7 +2306,12 @@ public:
     if (modificationManager.hasModifications())
       applyModifications();
 
+    if (cosmology.lptOrder >= 2) {
+      cacheCovectorValuesBeforeWrite();
+    }
+
     write();
+    doneHasCompleted = true;
   }
 
 
@@ -1656,6 +2319,14 @@ public:
   virtual void reverse() {
     initialiseRandomComponentIfUninitialised();
     outputFields[0]->reverse();
+    modificationManager.flipAppliedVelocityTargets();
+    if (doneHasCompleted) {
+      for (auto &entry : cachedPostDoneCovectors) {
+        if (!entry.isQuadratic) {
+          entry.value = -entry.value;
+        }
+      }
+    }
   }
 
   //! Splicing: fixes the flagged region, while reinitialising the exterior from a new random field

@@ -30,6 +30,11 @@ namespace cosmology {
     FloatType TCMB; //!< CMB temperature today, in K
 
     FloatType smoothNorm; //!< Smoothing scale for the initial conditions, as multiple of grid spacing
+
+    int lptOrder = 1; //!< Perturbation theory order (1 = Zeldovich, 2 = 2LPT, 3 = 3LPT)
+    int lptDealias = 2; //!< Dealiasing mode for higher-order LPT (0 = none, 1 = truncate, 2 = orszag)
+    int lpt3TermMask = 7; //!< Bitmask of active 3LPT terms (1 = 3a, 2 = 3b, 4 = 3c, 7 = all)
+    bool lptFixVelocity = false; //!< If true, apply uniform bulk-velocity offset to cancel higher-order LPT shift on velocity modifications
   };
 
   //! Estimate the temperature of the gas in the initial conditions, in K

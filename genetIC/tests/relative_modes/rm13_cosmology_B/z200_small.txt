@@ -1,0 +1,22 @@
+# rm13 (z200_small): cosmology B at z=200, z_target = z_start, fix_power
+Om      0.28
+Ol      0.72
+Ob      0.030
+s8      0.80
+ns      0.97
+hubble  0.70
+zin     200
+random_seed 20261111
+fix_power
+camb    ../camb_B_z0.dat
+camb_relative ../camb_B_z200.dat 200
+streaming_velocity on
+
+outdir  ./
+outname z200_small
+outformat grafic
+# linear-gas checks (PPT gas is tested in rm15)
+grafic_use_spt on
+
+base_grid 20.0 64
+done

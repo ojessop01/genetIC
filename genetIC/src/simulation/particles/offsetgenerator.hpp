@@ -33,6 +33,9 @@ namespace particle {
                       underlying (underlying),
                       velOffset(velOffset), posOffset(posOffset) {}
 
+    //! The wrapped evaluator (used to reach an LPT evaluator's separate orders)
+    std::shared_ptr<ParticleEvaluator<GridDataType>> getUnderlying() const { return underlying; }
+
     Particle <GridDataType> getParticleNoWrap(size_t id) const override {
       auto output = underlying->getParticleNoWrap(id);
       output.vel += velOffset;
@@ -48,6 +51,10 @@ namespace particle {
 
     GridDataType getMass() const override {
       return underlying->getMass();
+    }
+
+    GridDataType getMassForParticle(size_t id) const override {
+      return underlying->getMassForParticle(id);
     }
 
     GridDataType getEps() const override {

@@ -1,0 +1,30 @@
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+ns      0.966
+hubble  0.6732
+zin     100
+seedfourier_reverse 1701
+camb    /cosma/apps/durham/dc-jess1/genetIC/genetIC/tests/relative_modes/camb_rel_z0.dat
+lpt_order 2
+outdir  ./
+outname e
+outformat grafic
+center_output
+subsample 2
+supersample 4
+pvar 0.00002
+base_grid 20.0 64
+centre 13.1 8.7 6.9
+select_cube 3.0
+zoom_grid 4 64
+select_sphere 0.3
+zoom_grid 4 64
+modify vx absolute 0.0
+modify vy absolute 0.0
+modify vz absolute 0.0
+done
+calculate vx
+calculate vy
+calculate vz

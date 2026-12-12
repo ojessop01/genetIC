@@ -79,8 +79,8 @@ namespace multilevelgrid {
 
     virtual ~MultiLevelGridBase() {}
 
-    void setLevelsAreCombined() {
-      levelsAreCombined = true;
+    void setLevelsAreCombined(bool combined = true) {
+      levelsAreCombined = combined;
     }
 
     bool getLevelsAreCombined() const {

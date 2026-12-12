@@ -10,8 +10,21 @@ namespace particle {
   class AbstractMultiLevelParticleGenerator;
 
   enum species {
-    dm = 0, baryon = 1, whitenoise = 2, unknown = 3, all = 4
+    dm = 0, baryon = 1, whitenoise = 2, unknown = 3, all = 4,
+    //! Baryon-CDM relative density delta_bc = delta_b - delta_c (signed transfer function)
+    relative_density = 5,
+    //! Baryon-CDM relative velocity, encoded as the scalar X = -theta_bc/(a H) whose Zeldovich "velocity" is v_bc
+    relative_velocity = 6,
+    //! delta_bc held at its z_target value, without the transport by v_bc (monofonIC's PPT gas amplitude; legacy only)
+    relative_density_constant = 7
   };
+
+  //! True for species whose transfer function can be negative. These are applied to white noise as a signed
+  //! amplitude S(k) = sign(T) sqrt(P(k)) rather than via sqrt(P(k)).
+  inline bool isSignedTransfer(species sp) {
+    return sp == species::relative_density || sp == species::relative_velocity ||
+           sp == species::relative_density_constant;
+  }
 
   std::istream &operator>>(std::istream &inputStream, species &sp) {
     std::string s;
@@ -42,6 +55,15 @@ namespace particle {
         break;
       case species::whitenoise:
         outputStream << "whitenoise";
+        break;
+      case species::relative_density:
+        outputStream << "relative_density";
+        break;
+      case species::relative_velocity:
+        outputStream << "relative_velocity";
+        break;
+      case species::relative_density_constant:
+        outputStream << "relative_density_constant";
         break;
       default:
         outputStream << "unknown";

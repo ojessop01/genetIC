@@ -158,9 +158,15 @@ namespace fields {
     }
 
     //! Returns suitable filters for combining information on different grid levels
-    filters::FilterFamily<T> getFilters() const {
+    filters::FilterFamily<T> getFilters(bool ignoreCombinedFlag = false) const {
       assertContextConsistent();
-      return filters::FilterFamily<T>(*multiLevelContext);
+      return filters::FilterFamily<T>(*multiLevelContext, ignoreCombinedFlag);
+    }
+
+    //! Returns the filters used to combine information between levels, regardless of whether another field has
+    //! already been combined on this context (see FilterFamily for why this matters).
+    filters::FilterFamily<T> getCombinationFilters() const {
+      return filters::FilterFamily<T>(*multiLevelContext, true);
     }
 
     //! Adds the specified multi-level field to this one.
@@ -432,6 +438,8 @@ namespace fields {
     }
 
     void applyTransferRatioOneLevel(particle::species oldSpecies, particle::species newSpecies, size_t i) {
+      if(particle::isSignedTransfer(oldSpecies) || particle::isSignedTransfer(newSpecies))
+        throw std::runtime_error("Transfer-function ratios are not defined for signed (baryon-CDM relative) species");
       auto &grid = multiLevelContext->getGridForLevel(i);
       if(multiLevelContext->getCovariance(i, oldSpecies)!=nullptr)
         getFieldForLevel(i).applyTransferFunction(*(multiLevelContext->getCovariance(i, oldSpecies)),-0.5);
@@ -448,7 +456,10 @@ namespace fields {
       for (size_t i = 0; i < multiLevelContext->getNumLevels(); ++i) {
         auto &grid = multiLevelContext->getGridForLevel(i);
 
-        getFieldForLevel(i).applyTransferFunction(*multiLevelContext->getCovariance(i, ofSpecies), 0.5);
+        // For signed species the "covariance" field already holds the signed amplitude sign(T) sqrt(P), so it is
+        // applied directly; for all other species it holds P and its square root is applied.
+        const double power = particle::isSignedTransfer(ofSpecies) ? 1.0 : 0.5;
+        getFieldForLevel(i).applyTransferFunction(*multiLevelContext->getCovariance(i, ofSpecies), power);
 
       }
     }

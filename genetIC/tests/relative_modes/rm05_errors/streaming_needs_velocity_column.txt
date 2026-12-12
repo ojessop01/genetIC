@@ -1,0 +1,20 @@
+# rm05: streaming velocity with a 7-column (pre-2015) CAMB table must fail with a clear message
+Om      0.279
+Ol      0.721
+Ob      0.04
+s8      0.817
+ns      0.96
+hubble  0.701
+zin     99
+random_seed 1
+camb    ../../camb_transfer_kmax40_z0.dat
+camb_relative ../../camb_transfer_kmax40_z0.dat 0
+streaming_velocity on
+
+outdir  ./
+outname err1
+outformat grafic
+# linear-gas checks (PPT gas is tested in rm15)
+grafic_use_spt on
+base_grid 20.0 16
+done
