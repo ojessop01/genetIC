@@ -12,6 +12,9 @@
  *
  * with C = +f_c for baryons and C = -f_b for CDM (f_b = Omega_b/Omega_m, f_c = 1 - f_b). This conserves mass and
  * momentum cell by cell. Particles that represent the total matter (grids without a gas partner) get C = 0.
+ *
+ * With the finite_temperature command, gas particles also carry their temperature in units of the mean,
+ * thermalFactor = 1 + delta_T(q), evaluated at the Lagrangian position like delta_bc.
  */
 
 #include <cmath>
@@ -71,6 +74,7 @@ namespace particle {
     std::shared_ptr<ParticleEvaluator<GridDataType>> underlying;
     std::shared_ptr<fields::EvaluatorBase<GridDataType, T>> densityEvaluator;   //!< delta_bc; nullptr if absent
     std::shared_ptr<ParticleEvaluator<GridDataType>> velocityEvaluator;         //!< "particles" whose vel is v_bc
+    std::shared_ptr<fields::EvaluatorBase<GridDataType, T>> temperatureEvaluator; //!< delta_T (gas only); may be nullptr
     T coefficient; //!< C: +f_c for baryons, -f_b for CDM
 
     T massFactor(size_t id) const {
@@ -82,15 +86,19 @@ namespace particle {
       particle.mass *= massFactor(id);
       if (velocityEvaluator)
         particle.vel += velocityEvaluator->getParticleNoOffset(id).vel * coefficient;
+      if (temperatureEvaluator)
+        particle.thermalFactor = T(1) + tools::datatypes::real_part_if_complex((*temperatureEvaluator)[id]);
     }
 
   public:
     RelativeModeEvaluator(std::shared_ptr<ParticleEvaluator<GridDataType>> underlying,
                           std::shared_ptr<fields::EvaluatorBase<GridDataType, T>> densityEvaluator,
                           std::shared_ptr<ParticleEvaluator<GridDataType>> velocityEvaluator,
-                          T coefficient) :
+                          T coefficient,
+                          std::shared_ptr<fields::EvaluatorBase<GridDataType, T>> temperatureEvaluator = nullptr) :
       ParticleEvaluator<GridDataType>(underlying->getGrid()), underlying(underlying),
-      densityEvaluator(densityEvaluator), velocityEvaluator(velocityEvaluator), coefficient(coefficient) {}
+      densityEvaluator(densityEvaluator), velocityEvaluator(velocityEvaluator),
+      temperatureEvaluator(temperatureEvaluator), coefficient(coefficient) {}
 
     Particle<T> getParticleNoWrap(size_t id) const override {
       auto particle = underlying->getParticleNoWrap(id);
@@ -130,6 +138,7 @@ namespace particle {
     std::shared_ptr<AbstractMultiLevelParticleGenerator<GridDataType>> underlying;
     std::shared_ptr<CombinedScalarField<GridDataType>> density;                    //!< delta_bc, may be nullptr
     std::shared_ptr<AbstractMultiLevelParticleGenerator<GridDataType>> velocity;   //!< v_bc generator, may be nullptr
+    std::shared_ptr<CombinedScalarField<GridDataType>> temperature;                //!< delta_T (gas only), may be nullptr
     T fBaryon;    //!< Omega_b / Omega_m
     bool isGas;   //!< true: this wraps the baryon generator; false: the dark matter generator
 
@@ -137,8 +146,10 @@ namespace particle {
     RelativeModeMultiLevelParticleGenerator(std::shared_ptr<AbstractMultiLevelParticleGenerator<GridDataType>> underlying,
                                             std::shared_ptr<CombinedScalarField<GridDataType>> density,
                                             std::shared_ptr<AbstractMultiLevelParticleGenerator<GridDataType>> velocity,
-                                            T fBaryon, bool isGas) :
-      underlying(underlying), density(density), velocity(velocity), fBaryon(fBaryon), isGas(isGas) {}
+                                            T fBaryon, bool isGas,
+                                            std::shared_ptr<CombinedScalarField<GridDataType>> temperature = nullptr) :
+      underlying(underlying), density(density), velocity(velocity), temperature(isGas ? temperature : nullptr),
+      fBaryon(fBaryon), isGas(isGas) {}
 
     //! Coefficient C for particles on this grid (0 if the grid carries the total matter)
     T coefficientForGrid(const grids::Grid<T> &grid) const {
@@ -168,7 +179,8 @@ namespace particle {
         base,
         density ? density->makeEvaluatorForGrid(grid) : nullptr,
         velocity ? velocity->makeParticleEvaluatorForGrid(grid) : nullptr,
-        coefficient);
+        coefficient,
+        temperature ? temperature->makeEvaluatorForGrid(grid) : nullptr);
     }
 
     std::shared_ptr<fields::EvaluatorBase<GridDataType, T>> makeOverdensityEvaluatorForGrid(const grids::Grid<T> &grid) override {

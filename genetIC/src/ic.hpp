@@ -168,6 +168,14 @@ protected:
   //! Reproduce monofonIC's conventions exactly (v_bc sign; PPT gas without v_bc / transport; SPT gas without delta_bc)
   bool relativeModesMonofonicLegacy = false;
 
+  //! First-order finite-temperature modes (finite_temperature command): delta_bc, v_bc and delta_T at z_IC from the
+  //! finite-temperature linear solve on CAMB inputs; implies streaming_velocity
+  bool finiteTemperatureEnabled = false;
+  //! White noise with the gas temperature transfer delta_T applied (only if finiteTemperatureEnabled)
+  std::shared_ptr<fields::OutputField<GridDataType>> gasTemperatureField;
+  //! ... combined across levels
+  std::shared_ptr<particle::CombinedScalarField<GridDataType>> gasTemperature;
+
   //! White noise with the constant-mode delta_bc transfer (legacy PPT gas amplitude only)
   std::shared_ptr<fields::OutputField<GridDataType>> relativeDensityConstantField;
   //! ... combined across levels
@@ -349,6 +357,8 @@ public:
   //! Enable the baryon-CDM relative density mode delta_bc (monofonIC-style mass perturbations)
   void setIsocurvature(std::string flag) {
     this->isocurvatureEnabled = parseOnOffFlag(flag, "isocurvature");
+    if (!this->isocurvatureEnabled && this->finiteTemperatureEnabled)
+      throw std::runtime_error("finite_temperature is on, which needs isocurvature on");
     if (!this->isocurvatureEnabled && this->streamingVelocityEnabled)
       throw std::runtime_error("streaming_velocity is on, which needs isocurvature on");
     logging::entry() << "Baryon-CDM relative density (isocurvature) mode: "
@@ -359,6 +369,8 @@ public:
   //! decaying velocity mode feeds delta_bc (cf. monofonIC's DoBaryonVrel).
   void setStreamingVelocity(std::string flag) {
     this->streamingVelocityEnabled = parseOnOffFlag(flag, "streaming_velocity");
+    if (!this->streamingVelocityEnabled && this->finiteTemperatureEnabled)
+      throw std::runtime_error("finite_temperature is on, which needs streaming_velocity on");
     if (this->streamingVelocityEnabled)
       this->isocurvatureEnabled = true;
     // Fail early if the relative-mode table is already known to lack v_b-v_c (re-checked at output time)
@@ -382,7 +394,31 @@ public:
   //! Reproduce monofonIC's relative-mode conventions exactly, for comparisons with monofonIC output
   void setRelativeModesMonofonicLegacy(std::string flag) {
     this->relativeModesMonofonicLegacy = parseOnOffFlag(flag, "relative_modes_monofonic_legacy");
+    if (this->relativeModesMonofonicLegacy && this->finiteTemperatureEnabled)
+      throw std::runtime_error("relative_modes_monofonic_legacy cannot be combined with finite_temperature");
     logging::entry() << "monofonIC legacy relative-mode conventions: " << (relativeModesMonofonicLegacy ? "on" : "off")
+                     << endl;
+  }
+
+  /*! \brief First-order finite-temperature baryon-CDM modes.
+
+      Reads a CAMB input written by tools/camb_finite_temperature.py for the IC redshift and solves the linear gas +
+      CDM equations with gas pressure from the perturbed temperature, Compton heating and cooling by the CMB and
+      perturbed recombination (see cosmology/finitetemperature.hpp). delta_bc and v_bc then include this physics, and
+      each gas particle gets T = T_b (1 + delta_T), with CAMB's mean T_b. Turns on isocurvature and
+      streaming_velocity. Needs camb_relative at z_IC, and must come after the cosmological parameters.
+  */
+  void setFiniteTemperature(std::string inputPath) {
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    if (camb == nullptr)
+      throw std::runtime_error("finite_temperature must come after the camb command");
+    if (this->relativeModesMonofonicLegacy)
+      throw std::runtime_error("finite_temperature cannot be combined with relative_modes_monofonic_legacy");
+    camb->setFiniteTemperatureInput(inputPath, cosmology);
+    this->finiteTemperatureEnabled = true;
+    this->isocurvatureEnabled = true;
+    this->streamingVelocityEnabled = true;
+    logging::entry() << "First-order finite-temperature modes: enabled (implies isocurvature and streaming_velocity on)"
                      << endl;
   }
 
@@ -1006,6 +1042,19 @@ public:
       relativeVelocityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
       relativeVelocityField->applyPowerSpectrumFor(particle::species::relative_velocity);
     }
+    if (finiteTemperatureEnabled) {
+      if (!camb->hasFiniteTemperature())
+        throw std::runtime_error("finite_temperature table not loaded");
+      gasTemperatureField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+      gasTemperatureField->applyPowerSpectrumFor(particle::species::gas_temperature);
+      camb->writeFiniteTemperatureTable(getOutputPath() + "_finite_temperature.dat");
+      cosmology.gasTemperatureAtIC = camb->getFiniteTemperatureMeanTemperature();
+      cosmology.gasMeanMolecularWeight = camb->getFiniteTemperatureMeanMolecularWeight();
+      if (outputFormat == io::OutputFormat::grafic)
+        logging::entry(logging::level::warning) << "WARNING: grafic output has no gas temperature file; delta_T and "
+                                                   "the mean T_b are not written (RAMSES sets the gas temperature "
+                                                   "itself)" << endl;
+    }
     if (relativeModesMonofonicLegacy && streamingVelocityEnabled && !graficUseSPT &&
         outputFormat == io::OutputFormat::grafic) {
       relativeDensityConstantField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
@@ -1379,6 +1428,8 @@ public:
     if (relativeDensityConstantField && !relativeDensityConstant)
       relativeDensityConstant =
         std::make_shared<particle::CombinedScalarField<GridDataType>>(*relativeDensityConstantField);
+    if (gasTemperatureField && !gasTemperature)
+      gasTemperature = std::make_shared<particle::CombinedScalarField<GridDataType>>(*gasTemperatureField);
     if (relativeVelocityField && !relativeVelocityGenerator)
       relativeVelocityGenerator = std::make_shared<
         particle::MultiLevelParticleGenerator<GridDataType, particle::ZeldovichParticleGenerator<GridDataType>>>(
@@ -1396,7 +1447,8 @@ public:
     generators[particle::dm] = std::make_shared<WrapperType>(pParticleGenerator[particle::dm], relativeDensity,
                                                              relativeVelocityGenerator, fBaryon, false);
     generators[particle::baryon] = std::make_shared<WrapperType>(pParticleGenerator[particle::baryon], relativeDensity,
-                                                                 relativeVelocityGenerator, fBaryon, true);
+                                                                 relativeVelocityGenerator, fBaryon, true,
+                                                                 gasTemperature);
     return generators;
   }
 

@@ -1,0 +1,16 @@
+# outputs written by run_finite_temperature_tests.sh
+*.log
+*.status
+*.grafic_*
+*.hdf5
+*_finite_temperature.dat
+IC_output.params
+diagnostic.png
+*.gadget3
+*.tipsy
+*.tipsy.*
+tipsy.param
+photogenic.txt
+regress_orig/
+__pycache__/
+ft_camb_z99_otherOb.txt

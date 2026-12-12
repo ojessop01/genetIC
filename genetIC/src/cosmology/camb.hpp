@@ -5,8 +5,13 @@
 #include <memory>
 #include <utility>
 #include <map>
+#include <fstream>
+#include <sstream>
+#include <algorithm>
+#include <iomanip>
 
 #include "src/cosmology/parameters.hpp"
+#include "src/cosmology/finitetemperature.hpp"
 #include "src/tools/numerics/interpolation.hpp"
 #include "src/io/input.hpp"
 #include "src/simulation/particles/particle.hpp"
@@ -265,6 +270,12 @@ namespace cosmology {
     tools::numerics::Interpolator<double> relativeVelocityTransfer; //!< X = -theta_bc/(a H) transfer at z_IC, vs ln k
     tools::numerics::Interpolator<double> relativeDensityConstantTransfer; //!< delta_bc(z_target), no transport
 
+    // --- First-order finite-temperature modes (finite_temperature command) ---
+    FiniteTemperatureTable finiteTemperatureTable;
+    bool haveFiniteTemperature = false;
+    bool gasTemperaturePrepared = false;
+    tools::numerics::Interpolator<double> gasTemperatureTransfer; //!< delta_T(z_IC) transfer, vs ln k
+
   public:
     //! Import data from CAMB file and initialise the interpolation functions used to compute the transfer functions:
     CAMB(const CosmologicalParameters<CoordinateType> &cosmology, const std::string &filename) {
@@ -304,6 +315,52 @@ namespace cosmology {
                        << std::endl;
     }
 
+    //! Solve for delta_bc, theta_bc and the gas temperature fluctuation delta_T at the IC redshift with the first-order
+    //! finite-temperature equations, from a CAMB input written by tools/camb_finite_temperature.py. The input's
+    //! cosmology must match genetIC's. Needs camb_relative at the IC redshift for the CDM normalisation.
+    void setFiniteTemperatureInput(const std::string &filename, const CosmologicalParameters<CoordinateType> &cosmology) {
+      const auto input = finitetemperature::CambInput::read(filename);
+      auto mismatch = [](double a, double b) { return std::abs(a / b - 1) > 1e-4; };
+      if (mismatch(input.h, cosmology.hubble) || mismatch(input.OmegaB, cosmology.OmegaBaryons0) ||
+          mismatch(input.OmegaB + input.OmegaC, cosmology.OmegaM0))
+        throw std::runtime_error("finite-temperature input " + filename + " is for another cosmology (h = " +
+                                 std::to_string(input.h) + ", Omega_b = " + std::to_string(input.OmegaB) +
+                                 ", Omega_m = " + std::to_string(input.OmegaB + input.OmegaC) +
+                                 "); set hubble, Ob and Om to match");
+      // genetIC's own T_CMB only enters its rough default gas temperature and the radiation term of the relative-mode
+      // transport; the solve uses the input's T_CMB
+      if (std::abs(input.TCMB / cosmology.TCMB - 1) > 1e-3)
+        logging::entry(logging::level::warning) << "WARNING: finite-temperature input has T_CMB = " << input.TCMB
+                                                << " K, genetIC's TCMB = " << cosmology.TCMB << " K" << std::endl;
+      logging::entry() << "Solving the first-order finite-temperature equations for " << input.modes.size()
+                       << " wavenumbers from z_drag = " << input.zDrag << " to z = " << input.zStart << " ("
+                       << filename << ")" << std::endl;
+      finiteTemperatureTable = finitetemperature::solve(input);
+      haveFiniteTemperature = true;
+      relativeModesPrepared = false;
+      logging::entry() << "  mean T_b = " << finiteTemperatureTable.meanTemperature << " K, mu = "
+                       << finiteTemperatureTable.meanMolecularWeight << " at z = " << input.zStart << std::endl;
+    }
+
+    bool hasFiniteTemperature() const { return haveFiniteTemperature; }
+
+    //! Write the finite-temperature solution (shapes relative to delta_c at z_IC) as a text table
+    void writeFiniteTemperatureTable(const std::string &filename) const {
+      const auto &t = finiteTemperatureTable;
+      std::ofstream out(filename);
+      if (!out)
+        throw std::runtime_error("Could not write " + filename);
+      out << "# genetIC first-order finite-temperature solution at z = " << 1.0 / t.aStart - 1.0 << " (from "
+          << t.filename << ")\n# mean T_b = " << std::setprecision(10) << t.meanTemperature << " K, mu = "
+          << t.meanMolecularWeight << "\n# k[h/Mpc]  (delta_b-delta_c)/delta_c  theta_bc/delta_c[h km/s/Mpc]  "
+          << "delta_T/delta_c  correction_delta_bc/delta_c  correction_theta_bc/delta_c[h km/s/Mpc]\n";
+      for (size_t i = 0; i < t.k.size(); ++i)
+        out << t.k[i] << " " << t.ratioBc[i] << " " << t.ratioTheta[i] << " " << t.ratioT[i] << " " << t.corrBc[i]
+            << " " << t.corrTheta[i] << "\n";
+    }
+    double getFiniteTemperatureMeanTemperature() const { return finiteTemperatureTable.meanTemperature; }
+    double getFiniteTemperatureMeanMolecularWeight() const { return finiteTemperatureTable.meanMolecularWeight; }
+
     /*! \brief Build the baryon-CDM relative transfer functions at the IC redshift.
      *
      * Conventions (all quantities per unit of the primordial amplitude, i.e. a mode is sqrt(A k^ns) T(k) times
@@ -323,6 +380,11 @@ namespace cosmology {
      *    Without the velocity mode, delta_bc is held constant (monofonIC's DoBaryonVrel=no).
      *  - The velocity mode is stored as X = -theta_bc / (sqrt(a) R) with R = zeldovichVelocityToOffsetRatio, so that
      *    genetIC's Zeldovich generator applied to X returns exactly v_bc (in internal gadget units).
+     *  - With finite_temperature, delta_bc, theta_bc and delta_T at z_IC take their shape from the first-order
+     *    finite-temperature solve (finitetemperature.hpp) and their amplitude from the CAMB CDM column at z_IC:
+     *        X(k) = T_c,CAMB(k) * [X / delta_c]_FT(k).
+     *    On scales where gas temperature does not matter (1-10 h/Mpc) delta_bc and theta_bc must then equal CAMB's
+     *    own; this is checked, and catches a different cosmology, redshift or sign convention.
      */
     void prepareRelativeModes(const CosmologicalParameters<CoordinateType> &cosmology, bool withVelocity,
                               bool monofonicLegacy = false) {
@@ -332,6 +394,22 @@ namespace cosmology {
       const double zTable = haveRelativeTable ? relativeTableRedshift : 0.0;
       const double c_kms = 299792.458;
       const double zStart = 1.0 / cosmology.scalefactor - 1.0;
+
+      const FiniteTemperatureTable &ft = finiteTemperatureTable;
+      if (haveFiniteTemperature) {
+        const double zFT = 1.0 / ft.aStart - 1.0;
+        if (!haveRelativeTable || std::abs(zTable - zStart) > 1e-3 * (1 + zStart))
+          throw std::runtime_error("finite_temperature needs camb_relative with a CAMB table at the IC redshift (z = " +
+                                   std::to_string(zStart) + "): the finite-temperature modes are the true state at "
+                                   "z_start and are not transported in time");
+        if (std::abs(zFT - zStart) > 1e-3 * (1 + zStart))
+          throw std::runtime_error("finite-temperature input " + ft.filename + " is for z = " + std::to_string(zFT) +
+                                   " but the ICs are at z = " + std::to_string(zStart));
+        if (monofonicLegacy)
+          throw std::runtime_error("finite_temperature cannot be combined with relative_modes_monofonic_legacy");
+        if (!withVelocity)
+          throw std::runtime_error("finite_temperature needs the relative velocity mode (streaming_velocity on)");
+      }
 
       logging::entry() << "Preparing baryon-CDM relative modes: z_target = " << zTable << " (" << table.filename
                        << "), z_start = " << zStart
@@ -399,10 +477,93 @@ namespace cosmology {
       // --- build the transfer functions at z_IC
       std::vector<double> lnk, densityIC, velocityIC, densityConstant;
       double varianceDensity = 0, varianceVelocity = 0;
-      for (size_t i = 0; i < table.k.size(); ++i) {
-        const double k = table.k[i];
-        const double deltaT = norm * (table.baryon[i] - table.cdm[i]);
-        const double thetaT = table.hasVelocity ? norm * k * c_kms * table.vbc[i] : 0.0;
+      std::vector<double> temperatureIC;
+      tools::numerics::Interpolator<double> ftRatioBc, ftRatioTheta, ftRatioT, ftCorrBc, ftCorrTheta;
+      double ftLnKMin = 0, ftLnKMax = 0;
+      if (haveFiniteTemperature) {
+        std::vector<double> lnkFT;
+        for (double kk : ft.k) lnkFT.push_back(std::log(kk));
+        std::vector<double> rBc(ft.ratioBc), rTheta(ft.ratioTheta), rT(ft.ratioT); // initialise() takes non-const
+        std::vector<double> cBc(ft.corrBc), cTheta(ft.corrTheta);
+        ftRatioBc.initialise(lnkFT, rBc);
+        ftRatioTheta.initialise(lnkFT, rTheta);
+        ftRatioT.initialise(lnkFT, rT);
+        ftCorrBc.initialise(lnkFT, cBc);
+        ftCorrTheta.initialise(lnkFT, cTheta);
+        ftLnKMin = lnkFT.front();
+        ftLnKMax = lnkFT.back();
+
+        // CAMB and the finite-temperature solve must agree where gas temperature does not matter
+        std::vector<double> checkBc, checkTheta;
+        for (size_t i = 0; i < table.k.size(); ++i) {
+          if (table.k[i] < 1.0 || table.k[i] > 10.0) continue;
+          const double lk = std::log(table.k[i]);
+          if (lk < ftLnKMin || lk > ftLnKMax) continue;
+          checkBc.push_back(ftRatioBc(lk) / ((table.baryon[i] - table.cdm[i]) / table.cdm[i]));
+          if (table.hasVelocity)
+            checkTheta.push_back(ftRatioTheta(lk) / (table.k[i] * c_kms * table.vbc[i] / table.cdm[i]));
+        }
+        auto median = [](std::vector<double> v) {
+          if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+          std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+          return v[v.size() / 2];
+        };
+        const double mBc = median(checkBc), mTheta = median(checkTheta);
+        logging::entry() << "  finite-temperature vs CAMB at k = 1-10 h/Mpc (expect 1): delta_bc " << mBc
+                         << ", theta_bc " << mTheta << " (" << checkBc.size() << " k values)" << std::endl;
+        if (!(std::abs(mBc - 1) < 0.01) || !(std::abs(mTheta - 1) < 0.02))
+          throw std::runtime_error("finite-temperature solve (" + ft.filename + ") disagrees with the CAMB table at "
+                                   "z_IC on scales where gas temperature does not matter (delta_bc ratio " +
+                                   std::to_string(mBc) + ", theta_bc ratio " + std::to_string(mTheta) +
+                                   "). Are both from the same cosmology and redshift?");
+      }
+
+      // Wavenumbers the transfer functions are built on: the CAMB table's own, or with finite_temperature the union of
+      // the CAMB and finite-temperature grids (where both have data). With finite_temperature, CAMB's own delta_bc and
+      // theta_bc (exact at CAMB's nodes, cubic splines of X/delta_c in between) get the finite-temperature correction
+      // [finite-T - barotropic], so scales where gas temperature does not matter are CAMB's exactly.
+      std::vector<double> kNodes;
+      tools::numerics::Interpolator<double> lnCdm, cambBc, cambTheta;
+      if (haveFiniteTemperature) {
+        std::vector<double> lnkC, lnTc, rBcC, rThC;
+        for (size_t i = 0; i < table.k.size(); ++i) {
+          if (!(table.cdm[i] > 0))
+            throw std::runtime_error("finite_temperature: CAMB CDM transfer at z_IC must be positive");
+          lnkC.push_back(std::log(table.k[i]));
+          lnTc.push_back(std::log(table.cdm[i]));
+          rBcC.push_back((table.baryon[i] - table.cdm[i]) / table.cdm[i]);
+          rThC.push_back(table.k[i] * c_kms * table.vbc[i] / table.cdm[i]);
+        }
+        lnCdm.initialise(lnkC, lnTc);
+        cambBc.initialise(lnkC, rBcC);
+        cambTheta.initialise(lnkC, rThC);
+        const double lo = std::max(lnkC.front(), ftLnKMin), hi = std::min(lnkC.back(), ftLnKMax);
+        for (double kk : table.k)
+          if (std::log(kk) >= lo && std::log(kk) <= hi) kNodes.push_back(kk);
+        // below 1 h/Mpc the correction is < 1e-3 of delta_bc and theta_bc oscillates through zero (BAO), so keep
+        // CAMB's own nodes there; add the finite-temperature nodes where the temperature physics varies
+        for (double kk : ft.k)
+          if (kk >= 1.0 && std::log(kk) >= lo && std::log(kk) <= hi) kNodes.push_back(kk);
+        std::sort(kNodes.begin(), kNodes.end());
+        kNodes.erase(std::unique(kNodes.begin(), kNodes.end(),
+                                 [](double a, double b) { return std::abs(a / b - 1) < 1e-9; }), kNodes.end());
+      } else {
+        kNodes = table.k;
+      }
+
+      for (size_t i = 0; i < kNodes.size(); ++i) {
+        const double k = kNodes[i];
+        double deltaT, thetaT;
+        if (haveFiniteTemperature) {
+          const double lk = std::log(k);
+          const double tc = norm * std::exp(lnCdm(lk));
+          deltaT = tc * (cambBc(lk) + ftCorrBc(lk));
+          thetaT = tc * (cambTheta(lk) + ftCorrTheta(lk));
+          temperatureIC.push_back(tc * ftRatioT(lk));
+        } else {
+          deltaT = norm * (table.baryon[i] - table.cdm[i]);
+          thetaT = table.hasVelocity ? norm * k * c_kms * table.vbc[i] : 0.0;
+        }
         double deltaIC = deltaT;
         double thetaIC = 0.0;
         if (withVelocity) {
@@ -419,7 +580,7 @@ namespace cosmology {
 
       // variances over the tabulated range (trapezium in ln k): sigma^2 = A/(2 pi^2) Int k^(ns+3) T^2 dln k
       for (size_t i = 0; i + 1 < lnk.size(); ++i) {
-        const double k1 = table.k[i], k2 = table.k[i + 1], dlnk = lnk[i + 1] - lnk[i];
+        const double k1 = std::exp(lnk[i]), k2 = std::exp(lnk[i + 1]), dlnk = lnk[i + 1] - lnk[i];
         auto vel = [&](size_t j, double kk) { return velocityIC[j] * std::sqrt(aIC) * velocityRatio / kk; };
         varianceDensity += 0.5 * dlnk * (std::pow(k1, ns + 3) * densityIC[i] * densityIC[i] +
                                          std::pow(k2, ns + 3) * densityIC[i + 1] * densityIC[i + 1]);
@@ -432,6 +593,20 @@ namespace cosmology {
       relativeDensityTransfer.initialise(lnk, densityIC);
       relativeVelocityTransfer.initialise(lnk, velocityIC);
       relativeDensityConstantTransfer.initialise(lnk, densityConstant);
+      if (lnk.size() < 2)
+        throw std::runtime_error("Relative-mode tables have fewer than two wavenumbers in common");
+      gasTemperaturePrepared = haveFiniteTemperature;
+      if (haveFiniteTemperature) {
+        gasTemperatureTransfer.initialise(lnk, temperatureIC);
+        double varianceT = 0;
+        for (size_t i = 0; i + 1 < lnk.size(); ++i) {
+          const double k1 = std::exp(lnk[i]), k2 = std::exp(lnk[i + 1]);
+          varianceT += 0.5 * (lnk[i + 1] - lnk[i]) * (std::pow(k1, ns + 3) * temperatureIC[i] * temperatureIC[i] +
+                                                       std::pow(k2, ns + 3) * temperatureIC[i + 1] * temperatureIC[i + 1]);
+        }
+        logging::entry() << "  sigma(delta_T) at z_IC over table k-range  = "
+                         << std::sqrt(varianceT * amplitudeAtZ0 / (2 * M_PI * M_PI)) << std::endl;
+      }
       if (monofonicLegacy)
         logging::entry(logging::level::warning) << "WARNING: relative_modes_monofonic_legacy on: v_bc has monofonIC's "
                                                    "(flipped) sign" << std::endl;
@@ -476,7 +651,11 @@ namespace cosmology {
         transfer = relativeDensityTransfer(lnk);
       else if (transferType == particle::species::relative_density_constant)
         transfer = relativeDensityConstantTransfer(lnk);
-      else if (transferType == particle::species::relative_velocity) {
+      else if (transferType == particle::species::gas_temperature) {
+        if (!gasTemperaturePrepared)
+          throw std::runtime_error("Gas temperature fluctuations need the finite_temperature command");
+        transfer = gasTemperatureTransfer(lnk);
+      } else if (transferType == particle::species::relative_velocity) {
         if (!relativeVelocityPrepared)
           throw std::runtime_error("Relative velocity requested but streaming velocity was not prepared");
         transfer = relativeVelocityTransfer(lnk);

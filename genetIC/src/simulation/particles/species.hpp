@@ -16,14 +16,15 @@ namespace particle {
     //! Baryon-CDM relative velocity, encoded as the scalar X = -theta_bc/(a H) whose Zeldovich "velocity" is v_bc
     relative_velocity = 6,
     //! delta_bc held at its z_target value, without the transport by v_bc (monofonIC's PPT gas amplitude; legacy only)
-    relative_density_constant = 7
+    relative_density_constant = 7,
+    gas_temperature = 8 //!< finite-temperature gas temperature fluctuation delta_T (finite_temperature command)
   };
 
   //! True for species whose transfer function can be negative. These are applied to white noise as a signed
   //! amplitude S(k) = sign(T) sqrt(P(k)) rather than via sqrt(P(k)).
   inline bool isSignedTransfer(species sp) {
     return sp == species::relative_density || sp == species::relative_velocity ||
-           sp == species::relative_density_constant;
+           sp == species::relative_density_constant || sp == species::gas_temperature;
   }
 
   std::istream &operator>>(std::istream &inputStream, species &sp) {
@@ -64,6 +65,9 @@ namespace particle {
         break;
       case species::relative_density_constant:
         outputStream << "relative_density_constant";
+        break;
+      case species::gas_temperature:
+        outputStream << "gas_temperature";
         break;
       default:
         outputStream << "unknown";

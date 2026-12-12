@@ -35,11 +35,15 @@ namespace cosmology {
     int lptDealias = 2; //!< Dealiasing mode for higher-order LPT (0 = none, 1 = truncate, 2 = orszag)
     int lpt3TermMask = 7; //!< Bitmask of active 3LPT terms (1 = 3a, 2 = 3b, 4 = 3c, 7 = all)
     bool lptFixVelocity = false; //!< If true, apply uniform bulk-velocity offset to cancel higher-order LPT shift on velocity modifications
+    FloatType gasTemperatureAtIC = 0; //!< Mean gas temperature at the IC redshift in K from the finite-temperature solve; 0 = use the estimate below
+    FloatType gasMeanMolecularWeight = 0; //!< Mean molecular weight at the IC redshift from the finite-temperature solve; 0 = neutral gas, X = 0.76
   };
 
   //! Estimate the temperature of the gas in the initial conditions, in K
   template<typename FloatType>
   FloatType getTemperature(const CosmologicalParameters<FloatType> &cosmo) {
+    if (cosmo.gasTemperatureAtIC > 0)
+      return cosmo.gasTemperatureAtIC;
     if(cosmo.scalefactor > cosmo.scalefactorAtDecoupling)
       return cosmo.TCMB * cosmo.scalefactorAtDecoupling / (cosmo.scalefactor * cosmo.scalefactor);
     else
@@ -52,7 +56,8 @@ namespace cosmology {
   template<typename FloatType>
   FloatType getInternalEnergy(const CosmologicalParameters<FloatType> &cosmo) {
     FloatType H_mass_fraction = 0.76; // Hydrogen mass fraction
-    FloatType mean_molecular_weight = 4.0 / (1.0 + 3.0 * H_mass_fraction);
+    FloatType mean_molecular_weight = cosmo.gasMeanMolecularWeight > 0 ? cosmo.gasMeanMolecularWeight
+                                                                       : 4.0 / (1.0 + 3.0 * H_mass_fraction);
     FloatType boltzmann_constant = 1.380649e-29; // Boltzmann constant in km^2 kg s^-2 K^-1
     FloatType proton_mass = 1.6726219e-27; // Proton mass in kg
     return 1.5 * getTemperature(cosmo) * boltzmann_constant / ( proton_mass * mean_molecular_weight);

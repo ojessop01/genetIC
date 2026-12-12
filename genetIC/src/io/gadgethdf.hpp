@@ -221,11 +221,20 @@ namespace io {
 
         if (this->cosmology.OmegaBaryons0 > 0) {
           OutputFloatType internalEnergy = cosmology::getInternalEnergy(this->cosmology);
-          saveBlock<OutputFloatType>(
-            particle::species::baryon,
-            [internalEnergy](auto &localIterator) {
-              return internalEnergy;
-            }, "InternalEnergy");
+          if (this->cosmology.gasTemperatureAtIC > 0) {
+            // finite_temperature: mean T_b from the solve, times 1 + delta_T for each gas particle
+            saveBlock<OutputFloatType>(
+              particle::species::baryon,
+              [internalEnergy](auto &localIterator) {
+                return OutputFloatType(internalEnergy * localIterator.getParticle().thermalFactor);
+              }, "InternalEnergy");
+          } else {
+            saveBlock<OutputFloatType>(
+              particle::species::baryon,
+              [internalEnergy](auto &localIterator) {
+                return internalEnergy;
+              }, "InternalEnergy");
+          }
 
           saveBlock<OutputFloatType>(
             particle::species::baryon,
