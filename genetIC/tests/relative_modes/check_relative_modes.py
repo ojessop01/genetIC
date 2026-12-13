@@ -174,8 +174,18 @@ class Theory:
         a_t, a_ic = 1 / (1 + z_table), 1 / (1 + z_ic)
         norm = rel["c0"] / main["c0"]
         integral = quad(lambda a: 1 / (a**3 * hubble(a, cosmo)), a_ic, a_t, limit=200)[0] if a_t != a_ic else 0.0
-        theta_t = norm * rel["k"] * C_KMS * rel["vbc"]                     # h km/s/Mpc
-        delta_ic = norm * (rel["b"] - rel["cdm"]) + (theta_t * a_t * integral if with_velocity else 0)
+        # with the table at z_IC, genetIC puts the table's delta_bc and theta_bc on the normalisation of its own
+        # (back-scaled) delta_m: factor F = T_m,main D(z_IC)/D(0) / (table delta_c + f_b delta_bc). Tables at other
+        # redshifts are transported unchanged (F = 1).
+        lnk_rel = np.clip(np.log(rel["k"]), *self.main_lnk_range)
+        dm_table = norm * (rel["cdm"] + fb_of(cosmo) * (rel["b"] - rel["cdm"]))
+        if abs(z_table - z_ic) <= 1e-3 * (1 + z_ic):
+            factor = np.exp(self.main_log_spline(lnk_rel)) * growth(a_t, cosmo) / growth(1.0, cosmo) / dm_table
+        else:
+            factor = np.ones_like(dm_table)
+        self.factor_spline = CubicSpline(np.log(rel["k"]), factor, bc_type="natural")
+        theta_t = factor * norm * rel["k"] * C_KMS * rel["vbc"]            # h km/s/Mpc
+        delta_ic = factor * norm * (rel["b"] - rel["cdm"]) + (theta_t * a_t * integral if with_velocity else 0)
         theta_ic = theta_t * a_t / a_ic if with_velocity else 0 * theta_t
         self.delta_spline = CubicSpline(np.log(rel["k"]), delta_ic, bc_type="natural")
         self.theta_spline = CubicSpline(np.log(rel["k"]), theta_ic, bc_type="natural")
@@ -187,6 +197,10 @@ class Theory:
         lnk = np.log(k)
         ok = (lnk >= self.main_lnk_range[0]) & (lnk <= self.main_lnk_range[1])
         return np.where(ok, np.exp(self.main_log_spline(lnk)), 0) * self.growth_ic
+
+    def factor(self, k):
+        """genetIC's normalisation factor F(k) for the relative modes (1 unless the table is at z_IC)."""
+        return self.factor_spline(np.clip(np.log(k), *self.lnk_range))
 
     def delta_ratio(self, k):
         return self.delta_spline(np.log(k)) / self.matter(k)
@@ -384,6 +398,9 @@ def test_rm03():
         return kc, md, mt
 
     kc, d_direct, t_direct = ratios(ref)
+    # the direct run (table at z_IC) is put on genetIC's delta_m normalisation, the transported ones are not
+    f_direct = Theory(os.path.join(HERE, "camb_rel_z0.dat"), os.path.join(HERE, "camb_rel_z100.dat"), 100, True).factor(kc)
+    d_direct, t_direct = d_direct / f_direct, t_direct / f_direct
     _, d_150, t_150 = ratios(runs["from_z150"])
     _, d_300, t_300 = ratios(runs["from_z300"])
     _, d_0, t_0 = ratios(runs["from_z0"])
@@ -603,6 +620,10 @@ def test_rm06():
     ref = read_camb_reference(os.path.join(HERE, "camb_reference_spectra_z100.dat"))
     info("rm06", "reference = CAMB linear spectra at z=100 from A_s, rescaled by (sigma8 %.4f / CAMB sigma8 %.4f)^2"
          % (SIGMA8, ref["sigma8_camb"]))
+    # genetIC puts the relative modes on its own delta_m normalisation (factor F(k), ~1/1.018): the expected spectra
+    # are CAMB's times F^2
+    th = Theory(os.path.join(HERE, "camb_rel_z0.dat"), os.path.join(HERE, "camb_rel_z100.dat"), 100, True)
+    f2 = lambda k: th.factor(k) ** 2
     fig, ax = plt.subplots(2, 3, figsize=(15, 8))
     for name, colour in [("small", "C0"), ("large", "C1")]:
         lev = list(grafic_levels(d, name).values())[-1]
@@ -633,8 +654,8 @@ def test_rm06():
                    "%d of %d modes never drawn by genetIC's white-noise generator (%.1f%%)"
                    % ((zero_m & sel).sum(), sel.sum(), 100 * (zero_m & sel).mean() / sel.mean()))
         sel = sel & ~zero_m
-        kc, p_bc, r_bc = binned_power(dbc2, kmag, sel, L, n, lambda k: ref["P"]("bc", k))
-        _, p_v, r_v = binned_power(v2, kmag, sel, L, n, lambda k: ref["P"]("vbc", k))
+        kc, p_bc, r_bc = binned_power(dbc2, kmag, sel, L, n, lambda k: ref["P"]("bc", k) * f2(k))
+        _, p_v, r_v = binned_power(v2, kmag, sel, L, n, lambda k: ref["P"]("vbc", k) * f2(k))
         _, p_m, r_m = binned_power(dm2, kmag, sel, L, n, lambda k: ref["P"]("m", k))
 
         check(tag + " P_bc(k) vs CAMB", np.max(np.abs(p_bc / r_bc - 1)), 0.01, "max |P_genetIC/P_CAMB - 1| over bins")
@@ -643,7 +664,7 @@ def test_rm06():
         V = L**3
         rms_meas = np.sqrt((lev["vbc"] ** 2).sum(axis=0).mean())
         pv_modes = np.zeros_like(kmag)
-        pv_modes[sel] = ref["P"]("vbc", kmag[sel])
+        pv_modes[sel] = ref["P"]("vbc", kmag[sel]) * f2(kmag[sel])
         rms_ref = np.sqrt(pv_modes[sel].sum() / V)
         check(tag + " rms |v_bc| vs CAMB for the same modes", rms_meas / rms_ref - 1, 0.01,
               "%.4f vs %.4f km/s" % (rms_meas, rms_ref))
@@ -663,7 +684,7 @@ def test_rm06():
     # full-spectrum rms printed by genetIC, against the same integral of the CAMB spectra
     lnk = np.log(ref["k"])
     for key, col, label, unit in [("sigma(delta_bc)", 4, "delta_bc", ""), ("sigma(v_bc)", 5, "v_bc", " km/s")]:
-        p = ref["raw"][:, col] * ref["scale"]
+        p = ref["raw"][:, col] * ref["scale"] * f2(ref["k"])
         sigma_ref = np.sqrt(np.trapezoid(ref["k"] ** 3 * p, lnk) / (2 * np.pi**2))
         sigma_log = _log_value(os.path.join(d, "large.log"), key)
         check("rm06 genetIC's logged full-spectrum %s vs CAMB" % key, sigma_log / sigma_ref - 1, 0.01,
@@ -989,14 +1010,14 @@ def test_rm13():
             expected[sel] = ref["P"]("m", kmag[sel])
             sel &= dm2 * norm > 1e-4 * expected
             _, p_bc, r_bc = binned_power(np.abs(np.fft.fftn(lev["deltabc"])) ** 2, kmag, sel, L, n,
-                                         lambda k: ref["P"]("bc", k))
+                                         lambda k: ref["P"]("bc", k) * th.factor(k) ** 2)
             _, p_v, r_v = binned_power(sum(np.abs(np.fft.fftn(c)) ** 2 for c in lev["vbc"]), kmag, sel, L, n,
-                                       lambda k: ref["P"]("vbc", k))
+                                       lambda k: ref["P"]("vbc", k) * th.factor(k) ** 2)
             check(tag + " P_bc(k) vs CAMB", np.max(np.abs(p_bc / r_bc - 1)), 0.01, "max over bins")
             check(tag + " P_vbc(k) vs CAMB", np.max(np.abs(p_v / r_v - 1)), 0.01, "max over bins")
         sig[z] = _log_value(os.path.join(d, "z%d_small.log" % z), "sigma(v_bc)")
         lnk = np.log(ref["k"])
-        p = ref["raw"][:, 5] * ref["scale"]
+        p = ref["raw"][:, 5] * ref["scale"] * th.factor(ref["k"]) ** 2
         sigma_ref = np.sqrt(np.trapezoid(ref["k"] ** 3 * p, lnk) / (2 * np.pi**2))
         check("rm13 B z=%d logged sigma(v_bc) vs CAMB" % z, sig[z] / sigma_ref - 1, 0.01,
               "%.4f vs %.4f km/s" % (sig[z], sigma_ref))
@@ -1013,6 +1034,10 @@ def test_rm13():
     _, mt_a, _, _ = shell_ratios(divergence_k(a["vbc"], L), dm_k, kmag, sel, lambda k: 1 + 0 * k)
     _, mt_b, _, _ = shell_ratios(divergence_k(b["vbc"], L), dm_k, kmag, sel, lambda k: 1 + 0 * k)
     kc, _, _, _ = shell_ratios(np.fft.fftn(a["deltabc"]), dm_k, kmag, sel, lambda k: 1 + 0 * k)
+    # the direct z=50 run is on genetIC's delta_m normalisation, the transported one is not
+    f50 = Theory(os.path.join(HERE, "camb_B_z0.dat"), os.path.join(HERE, "camb_B_z50.dat"), 50, True, z_ic=50,
+                 cosmo=COSMO_B).factor(np.array(kc))
+    md_a, mt_a = md_a / f50, mt_a / f50
     check("rm13 B delta_bc transported z=200 -> 50 vs CAMB at z=50", np.max(np.abs(md_b / md_a - 1)), 0.01)
     low = kc < 2.0
     check("rm13 B theta_bc transported z=200 -> 50 vs CAMB at z=50, k < 2 h/Mpc", np.max(np.abs(mt_b[low] / mt_a[low] - 1)),

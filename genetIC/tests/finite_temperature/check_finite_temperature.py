@@ -12,7 +12,7 @@ ft01  single 64^3 grid, 1 Mpc/h, z = 99, same seed for ft (finite temperature), 
         - mode by mode, delta_bc(ft)/delta_bc(cold) and theta_bc(ft)/theta_bc(cold) equal the table ratio
           [X/delta_c]_FT / [X/delta_c]_CAMB (same white noise, so this is exact up to interpolation)
         - gas temperature: mean u from the table's T_b and mu; delta_T(k)/delta_bc(k) per mode equals the table ratio
-        - cold and off unchanged from the binary before the port (regress_orig/, byte-identical datasets)
+        - off (no new commands) unchanged from the reference binary (regress_orig/, byte-identical datasets)
         - statistical comparison with monofonIC's own finite-temperature ICs (different seed) and with linear theory
         - tipsy, gadget3 and grafic outputs run; tipsy gas temperatures carry the same 1 + delta_T
 ft02  zoom: gas only on the zoom level; coarse total-matter particles untouched; zoom gas gets delta_T
@@ -228,6 +228,34 @@ def genetic_curve(K, r, which):
     return per_mode(K, r["lnk_f"], r["T_f"])
 
 
+def main_factor(K, r):
+    """genetIC's factor F(k) for the barotropic (cold) relative modes: its back-scaled total matter
+    T_m,main(z=0) D(z_IC)/D(0) over CAMB's own total matter at z_IC (delta_c + f_b delta_bc)."""
+    z0, zi = np.loadtxt(os.path.join(HERE, "camb_ft_z0.dat")), r["camb"]
+    om, ol = 0.30964, 0.69036
+
+    def growth(a):
+        hsq = om / a**3 + (1 - om - ol) / a**2 + ol
+        return 2.5 * a * om / a**3 / hsq / ((om / hsq / a**3) ** (4 / 7) - ol / hsq
+                                              + (1 + 0.5 * om / a**3 / hsq) * (1 + ol / hsq / 70))
+
+    dm_main = per_mode(K, np.log(z0[:, 0]), np.log(z0[:, 6]))
+    dm_ic = per_mode(K, np.log(zi[:, 0]), np.log(zi[:, 1] + FB * (zi[:, 2] - zi[:, 1])))
+    return np.exp(dm_main - dm_ic) * growth(A) / growth(1.0)
+
+
+def ft_factor(K, r):
+    """genetIC's factor F(k) for the finite-temperature relative modes (normalised by the finite-T delta_m)."""
+    return main_factor(K, r) * normalisation_ratio(K, r)
+
+
+def normalisation_ratio(K, r):
+    """genetIC puts the relative modes on its own delta_m normalisation with F = delta_m,genetIC / (delta_c (1 + f_b
+    delta_bc/delta_c)), so between a finite-temperature run and a cold (barotropic) run with the same seed the relative
+    modes differ by an extra F_ft/F_cold = (1 + f_b r_cold)/(1 + f_b r_ft), r = delta_bc/delta_c."""
+    return (1 + FB * per_mode(K, r["lnk_c"], r["bc_c"])) / (1 + FB * genetic_curve(K, r, "bc"))
+
+
 def check_ft01(r):
     d = os.path.join(HERE, "ft01_single")
     n, box = 64, 1.0
@@ -264,7 +292,7 @@ def check_ft01(r):
     bf, bcold = lattice(dbc_g, n), lattice((cold[g]["Masses"] / off[g]["Masses"] - 1) / FC, n)
     q = np.real(bf / np.where(bcold == 0, 1, bcold))
     with np.errstate(divide="ignore", invalid="ignore"):
-        expect = genetic_curve(K, r, "bc") / per_mode(K, r["lnk_c"], r["bc_c"])
+        expect = genetic_curve(K, r, "bc") / per_mode(K, r["lnk_c"], r["bc_c"]) * normalisation_ratio(K, r)
     dev = binned_median(K, q / expect - 1, edges, sel)
     meas = binned_median(K, q, edges, sel)
     e = np.nanmax(np.abs(dev))
@@ -274,7 +302,7 @@ def check_ft01(r):
     # theta_bc: v_bc x-component, modes with k_x != 0
     vf, vc = lattice(vbc[:, 0], n), lattice(cold[g]["Velocities"][:, 0] - cold[c]["Velocities"][:, 0], n)
     q = np.real(vf / np.where(vc == 0, 1, vc))
-    expect = genetic_curve(K, r, "th") / per_mode(K, r["lnk_c"], r["th_c"])
+    expect = genetic_curve(K, r, "th") / per_mode(K, r["lnk_c"], r["th_c"]) * normalisation_ratio(K, r)
     m = sel & (np.abs(KX) > 0)
     dev = binned_median(K, q / expect - 1, edges, m)
     meas = binned_median(K, q, edges, m)
@@ -308,14 +336,14 @@ def check_ft01(r):
         uc = run[g]["InternalEnergy"]
         report(f"ft01 {name}: uniform gas temperature as before", uc.std() == 0, f"u = {uc.mean():.4f}")
 
-    # regression against the binary before the port
-    for name in ("cold", "off"):
+    # regression against the reference binary (no new commands: output unchanged apart from the u fix)
+    for name in ("off",):
         p = os.path.join(HERE, "regress_orig", name + ".hdf5")
         if not os.path.exists(p):
             report(f"ft01 {name} byte-identical to the pre-port binary", False, "regress_orig output missing")
             continue
         o = load(p)
-        new = cold if name == "cold" else off
+        new = off
         same = all(np.array_equal(o[pt][q], new[pt][q]) for pt in o for q in o[pt] if q != "InternalEnergy")
         report(f"ft01 {name} byte-identical to the pre-port binary (all but InternalEnergy)", same)
         ue = np.abs(new[g]["InternalEnergy"] / (o[g]["InternalEnergy"] * A) - 1).max()
@@ -342,16 +370,20 @@ def check_ft01(r):
         d2 = 2.105e-9 * (kk / 0.05) ** (0.9665 - 1)
         Pc = 2 * np.pi**2 / kk**3 * d2 * (kk**2 * cam[:, 1]) ** 2 * H**3
         Pc_mode = np.exp(per_mode(K, np.log(cam[:, 0]), np.log(Pc)))
-        lin_bc = shell_mean(Pc_mode * genetic_curve(K, r, "bc") ** 2, K, edges2, n)
-        lin_T = shell_mean(Pc_mode * genetic_curve(K, r, "T") ** 2, K, edges2, n)
+        # genetIC puts the relative modes on its back-scaled delta_m normalisation (factor F ~ 1/1.018); monofonIC's
+        # ICs carry the true amplitude at z_IC, so they are compared with genetIC divided by F^2
+        f2 = ft_factor(K, r) ** 2
+        lin_bc = shell_mean(Pc_mode * genetic_curve(K, r, "bc") ** 2 * f2, K, edges2, n)
+        lin_T = shell_mean(Pc_mode * genetic_curve(K, r, "T") ** 2 * f2, K, edges2, n)
+        f2_shell = shell_mean(f2, K, edges2, n)
         print("      k [h/Mpc]      " + " ".join(f"{x:7.0f}" for x in kc2))
-        for lab, arr in (("P_bc genetIC/linear", Pg_bc / lin_bc), ("P_bc monofonIC/linear", Pm_bc / lin_bc),
-                         ("P_T  genetIC/linear", Pg_T / lin_T), ("P_T  monofonIC/linear", Pm_T / lin_T)):
+        for lab, arr in (("P_bc genetIC/linear", Pg_bc / lin_bc), ("P_bc monofonIC/linear", Pm_bc * f2_shell / lin_bc),
+                         ("P_T  genetIC/linear", Pg_T / lin_T), ("P_T  monofonIC/linear", Pm_T * f2_shell / lin_T)):
             print(f"      {lab:22s}" + " ".join(f"{x:7.3f}" for x in arr))
         hi = kc2 > 50
         e1 = np.max(np.abs(Pg_bc[hi] / lin_bc[hi] - 1))
         e2 = np.max(np.abs(Pg_T[hi] / lin_T[hi] - 1))
-        e3 = np.max(np.abs(Pg_bc[hi] / Pm_bc[hi] - 1))
+        e3 = np.max(np.abs(Pg_bc[hi] / f2_shell[hi] / Pm_bc[hi] - 1))
         report("ft01 P_bc and P_T match linear theory above 50 h/Mpc (cosmic variance)", max(e1, e2) < 0.06,
                f"max dev P_bc {e1:.3f}, P_T {e2:.3f}")
         report("ft01 P_bc agrees with monofonIC's finite-T ICs above 50 h/Mpc (different seeds)", e3 < 0.08,
@@ -863,8 +895,10 @@ def check_ft07(r):
             same_orig = (f_new == f_old) and all(
                 filecmp.cmp(os.path.join(gdir, fn), os.path.join(orig_dir, fn), shallow=False) for fn in f_new
             )
-        report(f"ft07 {name}: no ic_tempb without finite_temperature, byte-identical to pre-port binary",
-               no_temp and same_orig)
+        if name == "off_grafic":
+            report(f"ft07 {name}: no ic_tempb, byte-identical to the reference binary", no_temp and same_orig)
+        else:
+            report(f"ft07 {name}: no ic_tempb without finite_temperature", no_temp)
 
     # 2. Single-grid SPT & PPT with finite_temperature + 2-sigma streaming vs SWIFT particles
     sw = load(os.path.join(d, "ft_single_swift.hdf5"))

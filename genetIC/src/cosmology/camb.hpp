@@ -713,18 +713,53 @@ namespace cosmology {
         kNodes = table.k;
       }
 
+      // The relative modes are put on the normalisation of the total-matter field genetIC generates: the
+      // table's delta_bc, theta_bc and delta_T are multiplied by
+      //     F(k) = T_m,main(k) D(z_t)/D(0) / delta_m,table(k),   delta_m,table = delta_c + f_b delta_bc,
+      // so that delta_bc/delta_m (and hence P_b/P_c) is the table's (CAMB's or the finite-temperature solve's) at
+      // every k. genetIC back-scales delta_m with a radiation-free growth factor, about 2% below CAMB's own total
+      // matter at z_t, and P_b/P_c would otherwise be ~1.5% low. This is done when the table is at the IC redshift
+      // (always the case with finite_temperature): F is then the exact ratio of the two matter fields at z_IC. A table
+      // at another redshift is transported in time as a pressureless mode, and genetIC has no model of the true matter
+      // growth between z_t and z_IC to evaluate F at z_IC, so F = 1 there (and without camb_relative).
+      const bool rescaleToMainNormalisation =
+        haveRelativeTable && std::abs(zTable - zStart) <= 1e-3 * (1 + zStart);
+      if (haveRelativeTable && !rescaleToMainNormalisation)
+        logging::entry() << "  relative-mode table at z_t != z_start: delta_bc keeps CAMB's amplitude, ~2% above the "
+                            "back-scaled delta_m (P_b/P_c ~1.5% low); use camb_relative at z_start to avoid this"
+                         << std::endl;
+      const double fbCosmo = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+      const double lnkMainMin = std::log(kInterpolationPoints.front()), lnkMainMax = std::log(kInterpolationPoints.back());
+      auto mainNormalisationFactor = [&](double k, double deltaC, double deltaBc) {
+        if (!rescaleToMainNormalisation) return 1.0;
+        const double kc = std::exp(std::min(std::max(std::log(k), lnkMainMin), lnkMainMax));
+        return mainTotal(kc) * growthRatio / (deltaC + fbCosmo * deltaBc);
+      };
+      double sumFactor = 0;
+      size_t nFactor = 0;
+      std::vector<double> nodeFactor; // F(k) at each node, also applied to the streaming (mu > 0) transfers below
+
       for (size_t i = 0; i < kNodes.size(); ++i) {
         const double k = kNodes[i];
-        double deltaT, thetaT;
+        double deltaT, thetaT, factor;
         if (haveFiniteTemperature) {
           const double lk = std::log(k);
           const double tc = norm * std::exp(lnCdm(lk));
           deltaT = tc * (cambBc(lk) + ftCorrBc(lk));
           thetaT = tc * (cambTheta(lk) + ftCorrTheta(lk));
-          temperatureIC.push_back(tc * ftRatioT(lk));
+          factor = mainNormalisationFactor(k, tc, deltaT);
+          temperatureIC.push_back(factor * tc * ftRatioT(lk));
         } else {
           deltaT = norm * (table.baryon[i] - table.cdm[i]);
           thetaT = table.hasVelocity ? norm * k * c_kms * table.vbc[i] : 0.0;
+          factor = mainNormalisationFactor(k, norm * table.cdm[i], deltaT);
+        }
+        deltaT *= factor;
+        thetaT *= factor;
+        nodeFactor.push_back(factor);
+        if (k >= 0.1 && k <= 30.0) {
+          sumFactor += factor;
+          ++nFactor;
         }
         double deltaIC = deltaT;
         double thetaIC = 0.0;
@@ -751,6 +786,10 @@ namespace cosmology {
       }
       varianceDensity *= amplitudeAtZ0 / (2 * M_PI * M_PI);
       varianceVelocity *= amplitudeAtZ0 / (2 * M_PI * M_PI);
+
+      if (rescaleToMainNormalisation && nFactor > 0)
+        logging::entry() << "  relative modes put on genetIC's back-scaled total-matter normalisation: mean factor "
+                         << sumFactor / nFactor << " at k = 0.1-30 h/Mpc" << std::endl;
 
       relativeDensityTransfer.initialise(lnk, densityIC);
       relativeVelocityTransfer.initialise(lnk, velocityIC);
@@ -824,7 +863,7 @@ namespace cosmology {
 
           for (size_t i = 0; i < kNodes.size(); ++i) {
             const double lk = lnk[i];
-            const double tc = norm * std::exp(lnCdm(lk));
+            const double tc = nodeFactor[i] * norm * std::exp(lnCdm(lk));
             dReAll[imu][i] = tc * (cambBc(lk) + sBcRe(lk));
             dImAll[imu][i] = tc * sBcIm(lk);
             const double thRe = tc * (cambTheta(lk) + sThRe(lk));
