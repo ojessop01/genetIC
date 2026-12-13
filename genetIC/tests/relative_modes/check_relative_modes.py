@@ -1331,7 +1331,7 @@ def test_rm17():
     check("rm17 PPT velocity_offset (lpt_order 2): DM velocity shifted by exact uniform offset",
           np.abs(d_velc - expected_voff).max(), 1e-4, "km/s")
     check("rm17 PPT velocity_offset (lpt_order 2): PPT gas velocity gets the same uniform offset as DM",
-          ulps(vbs["velb"], vb0["velb"], vbs["velc"], vb0["velc"]), 2, "float32 ULPs")
+          ulps(vbs["velb"], vb0["velb"], vbs["velc"], vb0["velc"]), 3, "float32 ULPs (each shift rounded once)")
     check("rm17 PPT velocity_offset (lpt_order 2): mean gas and DM velocity offsets match",
           np.abs(d_velb.mean(axis=(1, 2, 3)) - d_velc.mean(axis=(1, 2, 3))).max(), 1e-5, "km/s")
 

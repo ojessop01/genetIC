@@ -47,7 +47,10 @@ if [ -x "${IC_ORIG}" ]; then
   mkdir -p "${HERE}/regress_orig"
   # only runs without the new commands: those must be unchanged (the cold runs use camb_relative, whose relative modes
   # are put on genetIC's delta_m normalisation and so differ from a binary without that)
-  cp "${HERE}/ft01_single/off.txt" "${HERE}/ft07_grafic_temp/off_grafic.txt" "${HERE}/regress_orig/"
+  # ft01's off run loads camb_relative with every mode off; the reference binary may not know the command, and with
+  # every mode off the output must be the same without it
+  grep -v -E '^[[:space:]]*camb_relative' "${HERE}/ft01_single/off.txt" > "${HERE}/regress_orig/off.txt"
+  cp "${HERE}/ft07_grafic_temp/off_grafic.txt" "${HERE}/regress_orig/"
   run_dir "${IC_ORIG}" "${HERE}/regress_orig"
 else
   echo "pre-port binary ${IC_ORIG} not found: regression checks will fail" >&2
