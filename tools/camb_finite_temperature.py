@@ -6,6 +6,8 @@ and cooling by the CMB and perturbed recombination, from the baryon drag epoch t
 everything that solve needs from CAMB:
 
   - thermal history: x_e, T_b, Thomson opacity a n_e sigma_T, baryon sound speed cs2b, H(z), z_drag;
+  - barotropic baryon-CDM relative velocity dispersion sigma_vbc(z) on the photon time grid (version 2), used to
+    anchor the coherent patch streaming velocity V_bc(a) at z_start;
   - for each k: delta_c, delta_b, delta_gamma (synchronous gauge) and the Newtonian velocities u = theta/(aH) of
     CDM and baryons at z_drag and z_start, and the photon delta and Newtonian velocity on a grid between them.
 
@@ -32,7 +34,7 @@ import argparse
 import camb
 import numpy as np
 
-FORMAT = "genetIC finite-temperature CAMB input, version 1"
+FORMAT = "genetIC finite-temperature CAMB input, version 2"
 
 
 def main():
@@ -86,6 +88,15 @@ def main():
     if not np.all(np.isfinite(ev)):
         raise SystemExit("CAMB returned non-finite values")
 
+    # Barotropic baryon-CDM relative velocity dispersion sigma_vbc(a) [peculiar km/s] on lna_t:
+    # v_bc(k, a) = (u_b - u_c) * (a H / k) * c_kms per unit primordial curvature R,
+    # P_R(k) = A_s * (k / k_pivot)^(n_s - 1) with CAMB's default k_pivot = 0.05 Mpc^-1.
+    # Only the dimensionless time shape sigma_vbc(a) / sigma_vbc(a_start) enters the coherent-streaming ODE
+    # (A_s cancels out; genetIC normalises sigma_vbc(z_start) to its own sigma8).
+    PR = a.As * (k / 0.05) ** (a.ns - 1.0)
+    vbc_k = (ub - uc) * (calH / k[:, None]) * c_kms
+    vbc_rms = np.sqrt(np.trapezoid(PR[:, None] * vbc_k**2, np.log(k), axis=0))
+
     with open(a.out, "w") as f:
         f.write(f"# {FORMAT}\n# camb {camb.__version__}\n")
         f.write(f"# h = {h:.10g}\n# Omega_b = {a.Ob:.10g}\n# Omega_c = {a.Om - a.Ob:.10g}\n# T_cmb = {a.TCMB:.10g}\n"
@@ -96,6 +107,8 @@ def main():
             f.write(f"{lna_bg[i]:.12e} {H_Mpc[i]:.12e} {bg['T_b'][i]:.12e} {bg['x_e'][i]:.12e} "
                     f"{bg['opacity'][i]:.12e} {bg['cs2b'][i]:.12e}\n")
         f.write(f"times {len(lna_t)}\n" + " ".join(f"{x:.12e}" for x in lna_t) + "\n")
+        f.write(f"vbc_rms {len(vbc_rms)}\n# sigma_vbc[km/s] at the times above (barotropic CAMB shape)\n"
+                + " ".join(f"{x:.12e}" for x in vbc_rms) + "\n")
         f.write(f"modes {len(k)}\n# k[1/Mpc] dc_drag uc_drag db_drag ub_drag dg_drag dc_start uc_start db_start "
                 "ub_start\n")
         for i in range(len(k)):

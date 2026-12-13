@@ -1,0 +1,19 @@
+# ft06_streaming (nostream_32): 32^3 no-streaming reference for non-axisymmetric 3D streaming check
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed 20261209
+camb    ../camb_ft_z0.dat
+camb_relative ../camb_ft_z99.dat 99
+finite_temperature ../ft_camb_z99.txt
+
+outdir  ./
+outname nostream_32
+outformat swift
+
+base_grid 1.0 32
+done

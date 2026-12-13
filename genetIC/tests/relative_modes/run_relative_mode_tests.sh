@@ -22,7 +22,7 @@ if [ ! -x "${IC}" ]; then
 fi
 
 selected=("$@")
-[ ${#selected[@]} -eq 0 ] && selected=(rm01 rm02 rm03 rm04 rm05 rm06 rm07 rm08 rm09 rm10 rm11 rm12 rm13 rm14 rm15 rm16 rm17)
+[ ${#selected[@]} -eq 0 ] && selected=(rm01 rm02 rm03 rm04 rm05 rm06 rm07 rm08 rm09 rm10 rm11 rm12 rm13 rm14 rm15 rm16 rm17 rm18)
 
 for tag in "${selected[@]}"; do
   for dir in "${HERE}"/${tag}_*/; do
@@ -30,6 +30,7 @@ for tag in "${selected[@]}"; do
     for param in "${dir}"*.txt; do
       name="$(basename "${param}" .txt)"
       [ "${name}" = "photogenic" ] && continue
+      [[ "${name}" == *.grafic_temperature ]] && continue
       # optional directives in a parameter file: "# run-args: <extra genetIC arguments>", "# omp-threads: <n>"
       run_args="$(sed -n 's/^# run-args: *//p' "${param}")"
       threads="$(sed -n 's/^# omp-threads: *//p' "${param}")"

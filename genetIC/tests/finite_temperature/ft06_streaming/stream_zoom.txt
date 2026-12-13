@@ -1,0 +1,24 @@
+# ft06_streaming (stream_zoom): multi-level zoom with 2-sigma 3D coherent streaming, gas on finest level
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed 20261209
+camb    ../camb_ft_z0.dat
+camb_relative ../camb_ft_z99.dat 99
+finite_temperature ../ft_camb_z99.txt
+streaming_patch_sigma 2.0
+streaming_patch_direction 1.0 2.0 -1.0
+
+outdir  ./
+outname stream_zoom
+outformat swift
+
+base_grid 1.0 32
+centre 0.5 0.5 0.5
+select_sphere 0.15
+zoom_grid 2 32
+done

@@ -13,6 +13,7 @@
 #include "src/cosmology/parameters.hpp"
 #include "src/cosmology/finitetemperature.hpp"
 #include "src/tools/numerics/interpolation.hpp"
+#include "src/tools/numerics/fourier.hpp"
 #include "src/io/input.hpp"
 #include "src/simulation/particles/particle.hpp"
 #include "src/tools/logging.hpp"
@@ -84,6 +85,22 @@ namespace cosmology {
                                "(requested species " + std::to_string(int(transferType)) + "); use a CAMB input");
     }
 
+    //! True when a signed transfer species carries an anisotropic complex Fourier multiplier (coherent streaming)
+    virtual bool hasAnisotropicTransfer(particle::species /*transferType*/) const {
+      return false;
+    }
+
+    //! Unit streaming direction \hat{n} for anisotropic signed transfer functions
+    virtual std::array<double, 3> getAnisotropicDirection() const {
+      return {1.0, 0.0, 0.0};
+    }
+
+    //! Direction-dependent complex Fourier amplitude S(k, mu) multiplying unit white noise
+    virtual std::complex<CoordinateType> complexAmplitude(CoordinateType k, CoordinateType /*mu*/,
+                                                          particle::species transferType) const {
+      return std::complex<CoordinateType>(signedAmplitude(k, transferType), CoordinateType(0));
+    }
+
     //! Get the theoretical power spectrum appropriate for a given grid. This may be a cached copy if previously calculated.
     std::shared_ptr<fields::Field<DataType, CoordinateType>>
     getPowerSpectrumForGrid(const std::shared_ptr<const grids::Grid<CoordinateType>> &grid,
@@ -121,15 +138,38 @@ namespace cosmology {
       auto P = std::make_shared<fields::Field<DataType, CoordinateType>>(*grid, true);
 
       // For ordinary species this holds P(k) (the square root is taken when it is applied to white noise).
-      // For signed species it holds S(k) = sign(T) sqrt(P(k)) directly, see MultiLevelField::applyTransfer.
-      P->forEachFourierCell([norm, sqrtNorm, isSigned, this, transferType]
-                              (std::complex<CoordinateType>, CoordinateType kx, CoordinateType ky,
-                               CoordinateType kz) {
-        CoordinateType k = sqrt(kx * kx + ky * ky + kz * kz);
-        CoordinateType value = isSigned ? this->signedAmplitude(k, transferType) * sqrtNorm
-                                        : (*this)(k, transferType) * norm;
-        return std::complex<CoordinateType>(value, 0);
-      });
+      // For signed species it holds S(k) = sign(T) sqrt(P(k)) directly, or complex S(k, mu) with coherent streaming.
+      if (isSigned && this->hasAnisotropicTransfer(transferType)) {
+        const auto dir = this->getAnisotropicDirection();
+        const CoordinateType kMin = grid->getFourierKmin();
+        const int nyq = tools::numerics::fourier::getNyquistModeThatMustBeReal(*grid);
+        P->forEachFourierCellInt([sqrtNorm, kMin, nyq, dir, this, transferType]
+                                   (std::complex<CoordinateType>, int ix, int iy, int iz) {
+          const CoordinateType kx = ix * kMin, ky = iy * kMin, kz = iz * kMin;
+          const CoordinateType k = std::sqrt(kx * kx + ky * ky + kz * kz);
+          if (k <= CoordinateType(0))
+            return std::complex<CoordinateType>(0, 0);
+          // Even-grid Nyquist components (+N/2 == -N/2 mod N) have zero discrete advection/gradient component along
+          // that axis (matching zeldovich.hpp and ppt.hpp), keeping exact Hermitian symmetry on all Nyquist planes.
+          const int ixAdv = (std::abs(ix) == nyq) ? 0 : ix;
+          const int iyAdv = (std::abs(iy) == nyq) ? 0 : iy;
+          const int izAdv = (std::abs(iz) == nyq) ? 0 : iz;
+          const double iNorm = std::sqrt(double(ix) * ix + double(iy) * iy + double(iz) * iz);
+          double muD = (ixAdv * dir[0] + iyAdv * dir[1] + izAdv * dir[2]) / iNorm;
+          if (std::abs(muD) <= 1e-13) muD = 0.0;
+          muD = std::clamp(muD, -1.0, 1.0);
+          return this->complexAmplitude(k, CoordinateType(muD), transferType) * sqrtNorm;
+        });
+      } else {
+        P->forEachFourierCell([norm, sqrtNorm, isSigned, this, transferType]
+                                (std::complex<CoordinateType>, CoordinateType kx, CoordinateType ky,
+                                 CoordinateType kz) {
+          CoordinateType k = sqrt(kx * kx + ky * ky + kz * kz);
+          CoordinateType value = isSigned ? this->signedAmplitude(k, transferType) * sqrtNorm
+                                          : (*this)(k, transferType) * norm;
+          return std::complex<CoordinateType>(value, 0);
+        });
+      }
 
       return P;
 
@@ -230,6 +270,8 @@ namespace cosmology {
     }
   };
 
+  enum class StreamingPatchMode { None, Sigma, Kms };
+
   /*! \class CAMB
   * \brief Provides power spectra by using transfer functions from CAMB output
   *
@@ -270,11 +312,26 @@ namespace cosmology {
     tools::numerics::Interpolator<double> relativeVelocityTransfer; //!< X = -theta_bc/(a H) transfer at z_IC, vs ln k
     tools::numerics::Interpolator<double> relativeDensityConstantTransfer; //!< delta_bc(z_target), no transport
 
-    // --- First-order finite-temperature modes (finite_temperature command) ---
+    // --- First-order finite-temperature & coherent patch streaming modes ---
+    finitetemperature::CambInput finiteTemperatureInput;
     FiniteTemperatureTable finiteTemperatureTable;
     bool haveFiniteTemperature = false;
     bool gasTemperaturePrepared = false;
     tools::numerics::Interpolator<double> gasTemperatureTransfer; //!< delta_T(z_IC) transfer, vs ln k
+
+    StreamingPatchMode streamingPatchMode = StreamingPatchMode::None;
+    double streamingPatchValue = 0.0;
+    std::array<double, 3> streamingPatchDirection{1.0, 0.0, 0.0};
+    bool streamingPatchDirectionSet = false;
+    double barotropicSigmaVbcStartKms = 0.0;
+
+    // Cubic-in-ln(k) splines at each mu_j in [0, 1] when coherent streaming is active
+    std::vector<tools::numerics::Interpolator<double>> streamingDensityRe, streamingDensityIm;
+    std::vector<tools::numerics::Interpolator<double>> streamingVelocityRe, streamingVelocityIm;
+    std::vector<tools::numerics::Interpolator<double>> streamingTemperatureRe, streamingTemperatureIm;
+    std::vector<tools::numerics::Interpolator<double>> streamingMatterRatioRe, streamingMatterRatioIm;
+    std::vector<tools::numerics::Interpolator<double>> streamingThetaMatterRatioRe, streamingThetaMatterRatioIm;
+    double streamingRatioLnKMin = 0, streamingRatioLnKMax = 0;
 
   public:
     //! Import data from CAMB file and initialise the interpolation functions used to compute the transfer functions:
@@ -315,34 +372,52 @@ namespace cosmology {
                        << std::endl;
     }
 
-    //! Solve for delta_bc, theta_bc and the gas temperature fluctuation delta_T at the IC redshift with the first-order
-    //! finite-temperature equations, from a CAMB input written by tools/camb_finite_temperature.py. The input's
-    //! cosmology must match genetIC's. Needs camb_relative at the IC redshift for the CDM normalisation.
+    //! Parse and cosmology-check a CAMB input written by tools/camb_finite_temperature.py. The actual ODE solve runs
+    //! in prepareRelativeModes() once streaming_patch_* and all grid Nyquist wavenumbers are known.
     void setFiniteTemperatureInput(const std::string &filename, const CosmologicalParameters<CoordinateType> &cosmology) {
       const auto input = finitetemperature::CambInput::read(filename);
+      validateFiniteTemperatureCosmology(input, cosmology);
+      finiteTemperatureInput = input;
+      haveFiniteTemperature = true;
+      relativeModesPrepared = false;
+      logging::entry() << "Loaded finite-temperature CAMB input " << filename << " (version " << input.version << ", "
+                       << input.modes.size() << " wavenumbers, z_drag = " << input.zDrag << " -> z_start = "
+                       << input.zStart << ")" << std::endl;
+    }
+
+    void validateFiniteTemperatureCosmology(const finitetemperature::CambInput &input,
+                                            const CosmologicalParameters<CoordinateType> &cosmology) const {
       auto mismatch = [](double a, double b) { return std::abs(a / b - 1) > 1e-4; };
       if (mismatch(input.h, cosmology.hubble) || mismatch(input.OmegaB, cosmology.OmegaBaryons0) ||
           mismatch(input.OmegaB + input.OmegaC, cosmology.OmegaM0))
-        throw std::runtime_error("finite-temperature input " + filename + " is for another cosmology (h = " +
+        throw std::runtime_error("finite-temperature input " + input.filename + " is for another cosmology (h = " +
                                  std::to_string(input.h) + ", Omega_b = " + std::to_string(input.OmegaB) +
                                  ", Omega_m = " + std::to_string(input.OmegaB + input.OmegaC) +
                                  "); set hubble, Ob and Om to match");
-      // genetIC's own T_CMB only enters its rough default gas temperature and the radiation term of the relative-mode
-      // transport; the solve uses the input's T_CMB
       if (std::abs(input.TCMB / cosmology.TCMB - 1) > 1e-3)
         logging::entry(logging::level::warning) << "WARNING: finite-temperature input has T_CMB = " << input.TCMB
                                                 << " K, genetIC's TCMB = " << cosmology.TCMB << " K" << std::endl;
-      logging::entry() << "Solving the first-order finite-temperature equations for " << input.modes.size()
-                       << " wavenumbers from z_drag = " << input.zDrag << " to z = " << input.zStart << " ("
-                       << filename << ")" << std::endl;
-      finiteTemperatureTable = finitetemperature::solve(input);
-      haveFiniteTemperature = true;
+    }
+
+    void setStreamingPatch(StreamingPatchMode mode, double value, std::array<double, 3> direction, bool directionSet) {
+      streamingPatchMode = mode;
+      streamingPatchValue = value;
+      streamingPatchDirection = direction;
+      streamingPatchDirectionSet = directionSet;
       relativeModesPrepared = false;
-      logging::entry() << "  mean T_b = " << finiteTemperatureTable.meanTemperature << " K, mu = "
-                       << finiteTemperatureTable.meanMolecularWeight << " at z = " << input.zStart << std::endl;
     }
 
     bool hasFiniteTemperature() const { return haveFiniteTemperature; }
+
+    bool hasCoherentStreaming() const { return haveFiniteTemperature && finiteTemperatureTable.hasStreaming; }
+
+    Coordinate<CoordinateType> getCoherentStreamingVelocityKms() const {
+      if (!hasCoherentStreaming())
+        return Coordinate<CoordinateType>(0, 0, 0);
+      const double v = finiteTemperatureTable.vbcStartKms;
+      const auto &d = finiteTemperatureTable.direction;
+      return Coordinate<CoordinateType>(CoordinateType(v * d[0]), CoordinateType(v * d[1]), CoordinateType(v * d[2]));
+    }
 
     //! Write the finite-temperature solution (shapes relative to delta_c at z_IC) as a text table
     void writeFiniteTemperatureTable(const std::string &filename) const {
@@ -352,11 +427,41 @@ namespace cosmology {
         throw std::runtime_error("Could not write " + filename);
       out << "# genetIC first-order finite-temperature solution at z = " << 1.0 / t.aStart - 1.0 << " (from "
           << t.filename << ")\n# mean T_b = " << std::setprecision(10) << t.meanTemperature << " K, mu = "
-          << t.meanMolecularWeight << "\n# k[h/Mpc]  (delta_b-delta_c)/delta_c  theta_bc/delta_c[h km/s/Mpc]  "
-          << "delta_T/delta_c  correction_delta_bc/delta_c  correction_theta_bc/delta_c[h km/s/Mpc]\n";
-      for (size_t i = 0; i < t.k.size(); ++i)
-        out << t.k[i] << " " << t.ratioBc[i] << " " << t.ratioTheta[i] << " " << t.ratioT[i] << " " << t.corrBc[i]
-            << " " << t.corrTheta[i] << "\n";
+          << t.meanMolecularWeight;
+      if (t.hasStreaming) {
+        out << "\n# coherent streaming: V_bc(z_start) = " << t.vbcStartKms << " km/s, V_bc(z_drag) = " << t.vbcDragKms
+            << " km/s, sigma_vbc(z_start) = " << barotropicSigmaVbcStartKms << " km/s, direction = ("
+            << t.direction[0] << ", " << t.direction[1] << ", " << t.direction[2] << "), n_mu_angles = "
+            << t.mu.size();
+        out << "\n# k[h/Mpc]  (delta_b-delta_c)/delta_c[mu=0]  theta_bc/delta_c[mu=0]  delta_T/delta_c[mu=0]  "
+            << "corr_delta_bc/delta_c[mu=0]  corr_theta_bc/delta_c[mu=0]  "
+            << "Re[(delta_b-delta_c)/delta_c_0][mu=1]  Im[(delta_b-delta_c)/delta_c_0][mu=1]  "
+            << "Re[theta_bc/delta_c_0][mu=1]  Im[theta_bc/delta_c_0][mu=1]  "
+            << "Re[delta_T/delta_c_0][mu=1]  Im[delta_T/delta_c_0][mu=1]  "
+            << "Re[corr_delta_bc/delta_c_CAMB][mu=1]  Im[corr_delta_bc/delta_c_CAMB][mu=1]  "
+            << "Re[corr_theta_bc/delta_c_CAMB][mu=1]  Im[corr_theta_bc/delta_c_CAMB][mu=1]  "
+            << "Re[delta_m/delta_m_0][mu=1]  Im[delta_m/delta_m_0][mu=1]  "
+            << "Re[theta_m/theta_m_0][mu=1]  Im[theta_m/theta_m_0][mu=1]\n";
+        const size_t nMu = t.mu.size();
+        for (size_t i = 0; i < t.k.size(); ++i) {
+          const size_t idx1 = i * nMu + (nMu - 1);
+          out << t.k[i] << " " << t.ratioBc[i] << " " << t.ratioTheta[i] << " " << t.ratioT[i] << " " << t.corrBc[i]
+              << " " << t.corrTheta[i] << " "
+              << t.ratioBcComplex[idx1].real() << " " << t.ratioBcComplex[idx1].imag() << " "
+              << t.ratioThetaComplex[idx1].real() << " " << t.ratioThetaComplex[idx1].imag() << " "
+              << t.ratioTComplex[idx1].real() << " " << t.ratioTComplex[idx1].imag() << " "
+              << t.corrBcComplex[idx1].real() << " " << t.corrBcComplex[idx1].imag() << " "
+              << t.corrThetaComplex[idx1].real() << " " << t.corrThetaComplex[idx1].imag() << " "
+              << t.ratioMatterComplex[idx1].real() << " " << t.ratioMatterComplex[idx1].imag() << " "
+              << t.ratioThetaMatterComplex[idx1].real() << " " << t.ratioThetaMatterComplex[idx1].imag() << "\n";
+        }
+      } else {
+        out << "\n# k[h/Mpc]  (delta_b-delta_c)/delta_c  theta_bc/delta_c[h km/s/Mpc]  "
+            << "delta_T/delta_c  correction_delta_bc/delta_c  correction_theta_bc/delta_c[h km/s/Mpc]\n";
+        for (size_t i = 0; i < t.k.size(); ++i)
+          out << t.k[i] << " " << t.ratioBc[i] << " " << t.ratioTheta[i] << " " << t.ratioT[i] << " " << t.corrBc[i]
+              << " " << t.corrTheta[i] << "\n";
+      }
     }
     double getFiniteTemperatureMeanTemperature() const { return finiteTemperatureTable.meanTemperature; }
     double getFiniteTemperatureMeanMolecularWeight() const { return finiteTemperatureTable.meanMolecularWeight; }
@@ -387,29 +492,89 @@ namespace cosmology {
      *    own; this is checked, and catches a different cosmology, redshift or sign convention.
      */
     void prepareRelativeModes(const CosmologicalParameters<CoordinateType> &cosmology, bool withVelocity,
-                              bool monofonicLegacy = false) {
+                              bool monofonicLegacy = false, double kMaxGrid_hMpc = 0.0) {
       // monofonIC conventions: z_target is where the transfer functions are taken (the camb_relative redshift, or
       // the main table at z_target = 0 by default), z_start is the IC redshift.
       const CambTable &table = haveRelativeTable ? relativeTable : mainTable;
       const double zTable = haveRelativeTable ? relativeTableRedshift : 0.0;
       const double c_kms = 299792.458;
       const double zStart = 1.0 / cosmology.scalefactor - 1.0;
+      const double norm = table.normalisation / mainTable.normalisation;
 
-      const FiniteTemperatureTable &ft = finiteTemperatureTable;
+      if ((streamingPatchMode != StreamingPatchMode::None || streamingPatchDirectionSet) && !haveFiniteTemperature)
+        throw std::runtime_error("streaming_patch_sigma / streaming_patch_kms / streaming_patch_direction require "
+                                 "the finite_temperature command");
+      if (streamingPatchDirectionSet && streamingPatchMode == StreamingPatchMode::None)
+        throw std::runtime_error("streaming_patch_direction requires streaming_patch_sigma or streaming_patch_kms");
+
       if (haveFiniteTemperature) {
-        const double zFT = 1.0 / ft.aStart - 1.0;
+        validateFiniteTemperatureCosmology(finiteTemperatureInput, cosmology);
+        const double zFT = finiteTemperatureInput.zStart;
         if (!haveRelativeTable || std::abs(zTable - zStart) > 1e-3 * (1 + zStart))
           throw std::runtime_error("finite_temperature needs camb_relative with a CAMB table at the IC redshift (z = " +
                                    std::to_string(zStart) + "): the finite-temperature modes are the true state at "
                                    "z_start and are not transported in time");
         if (std::abs(zFT - zStart) > 1e-3 * (1 + zStart))
-          throw std::runtime_error("finite-temperature input " + ft.filename + " is for z = " + std::to_string(zFT) +
-                                   " but the ICs are at z = " + std::to_string(zStart));
+          throw std::runtime_error("finite-temperature input " + finiteTemperatureInput.filename + " is for z = " +
+                                   std::to_string(zFT) + " but the ICs are at z = " + std::to_string(zStart));
         if (monofonicLegacy)
           throw std::runtime_error("finite_temperature cannot be combined with relative_modes_monofonic_legacy");
         if (!withVelocity)
           throw std::runtime_error("finite_temperature needs the relative velocity mode (streaming_velocity on)");
+        if (!table.hasVelocity)
+          throw std::runtime_error("Streaming velocity needs a 13-column (post-2015) CAMB table with v_b-v_c");
+
+        // Barotropic 3D RMS baryon-CDM relative velocity sigma_vbc(z_start) [peculiar km/s], normalised to genetIC's s8
+        double baroVarVbc = 0.0;
+        for (size_t i = 0; i + 1 < table.k.size(); ++i) {
+          const double k1 = table.k[i], k2 = table.k[i + 1];
+          const double dlnk = std::log(k2 / k1);
+          const double v1 = norm * c_kms * table.vbc[i];
+          const double v2 = norm * c_kms * table.vbc[i + 1];
+          baroVarVbc += 0.5 * dlnk * (std::pow(k1, ns + 3) * v1 * v1 + std::pow(k2, ns + 3) * v2 * v2);
+        }
+        baroVarVbc *= amplitudeAtZ0 / (2.0 * M_PI * M_PI);
+        barotropicSigmaVbcStartKms = std::sqrt(std::max(0.0, baroVarVbc));
+
+        double vbcStartKms = 0.0;
+        if (streamingPatchMode == StreamingPatchMode::Sigma)
+          vbcStartKms = streamingPatchValue * barotropicSigmaVbcStartKms;
+        else if (streamingPatchMode == StreamingPatchMode::Kms)
+          vbcStartKms = streamingPatchValue;
+
+        if (vbcStartKms == 0.0) {
+          logging::entry() << "Solving the first-order finite-temperature equations for "
+                           << finiteTemperatureInput.modes.size() << " wavenumbers from z_drag = "
+                           << finiteTemperatureInput.zDrag << " to z = " << finiteTemperatureInput.zStart << " ("
+                           << finiteTemperatureInput.filename << ")" << std::endl;
+          finiteTemperatureTable = finitetemperature::solve(finiteTemperatureInput);
+        } else {
+          logging::entry() << "Solving the first-order finite-temperature + coherent-streaming equations for "
+                           << finiteTemperatureInput.modes.size() << " wavenumbers from z_drag = "
+                           << finiteTemperatureInput.zDrag << " to z = " << finiteTemperatureInput.zStart << " ("
+                           << finiteTemperatureInput.filename << ")" << std::endl;
+          finiteTemperatureTable = finitetemperature::solveStreaming(
+            finiteTemperatureInput, vbcStartKms, streamingPatchDirection, kMaxGrid_hMpc);
+          const double fb = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+          const double fc = 1.0 - fb;
+          logging::entry() << "  coherent patch streaming: V_bc(z_start) = " << finiteTemperatureTable.vbcStartKms
+                           << " km/s (" << (barotropicSigmaVbcStartKms > 0
+                                              ? finiteTemperatureTable.vbcStartKms / barotropicSigmaVbcStartKms : 0.0)
+                           << " sigma; barotropic sigma_vbc = " << barotropicSigmaVbcStartKms
+                           << " km/s), V_bc(z_drag) = " << finiteTemperatureTable.vbcDragKms << " km/s, direction = ("
+                           << finiteTemperatureTable.direction[0] << ", " << finiteTemperatureTable.direction[1] << ", "
+                           << finiteTemperatureTable.direction[2] << "), n_mu = " << finiteTemperatureTable.mu.size()
+                           << std::endl;
+          logging::entry() << "  CoM bulk peculiar velocity offsets at z_start: gas +"
+                           << fc * finiteTemperatureTable.vbcStartKms << " km/s, CDM -"
+                           << fb * finiteTemperatureTable.vbcStartKms << " km/s along direction" << std::endl;
+        }
+        logging::entry() << "  mean T_b = " << finiteTemperatureTable.meanTemperature << " K, mu = "
+                         << finiteTemperatureTable.meanMolecularWeight << " (T_b/mu = "
+                         << finiteTemperatureTable.meanTemperature / finiteTemperatureTable.meanMolecularWeight
+                         << " K) at z = " << finiteTemperatureInput.zStart << std::endl;
       }
+      const FiniteTemperatureTable &ft = finiteTemperatureTable;
 
       logging::entry() << "Preparing baryon-CDM relative modes: z_target = " << zTable << " (" << table.filename
                        << "), z_start = " << zStart
@@ -426,9 +591,6 @@ namespace cosmology {
 
       const double aIC = cosmology.scalefactor;
       const double aT = 1.0 / (1.0 + zTable);
-
-      // --- put the relative table on the main table's normalisation (exact: undo the per-file division)
-      const double norm = table.normalisation / mainTable.normalisation;
 
       // sanity check: on large scales the total matter of the two tables should differ by the growth factor
       const double growthRatio = growthFactor(cosmologyAtRedshift(cosmology, zTable)) /
@@ -596,7 +758,120 @@ namespace cosmology {
       if (lnk.size() < 2)
         throw std::runtime_error("Relative-mode tables have fewer than two wavenumbers in common");
       gasTemperaturePrepared = haveFiniteTemperature;
-      if (haveFiniteTemperature) {
+      streamingDensityRe.clear(); streamingDensityIm.clear();
+      streamingVelocityRe.clear(); streamingVelocityIm.clear();
+      streamingTemperatureRe.clear(); streamingTemperatureIm.clear();
+      streamingMatterRatioRe.clear(); streamingMatterRatioIm.clear();
+      streamingThetaMatterRatioRe.clear(); streamingThetaMatterRatioIm.clear();
+
+      if (haveFiniteTemperature && ft.hasStreaming) {
+        const size_t nMu = ft.mu.size();
+        const size_t nkFT = ft.k.size();
+        std::vector<double> lnkFT(nkFT);
+        for (size_t ik = 0; ik < nkFT; ++ik) lnkFT[ik] = std::log(ft.k[ik]);
+        streamingRatioLnKMin = lnkFT.front();
+        streamingRatioLnKMax = lnkFT.back();
+        std::vector<double> zeroVec(lnk.size(), 0.0);
+        std::vector<double> oneVecFT(nkFT, 1.0), zeroVecFT(nkFT, 0.0);
+
+        streamingDensityRe.resize(nMu); streamingDensityIm.resize(nMu);
+        streamingVelocityRe.resize(nMu); streamingVelocityIm.resize(nMu);
+        streamingTemperatureRe.resize(nMu); streamingTemperatureIm.resize(nMu);
+        streamingMatterRatioRe.resize(nMu); streamingMatterRatioIm.resize(nMu);
+        streamingThetaMatterRatioRe.resize(nMu); streamingThetaMatterRatioIm.resize(nMu);
+
+        // mu = 0 uses the exact isotropic vectors so mu = 0 modes match the no-streaming solution identically
+        streamingDensityRe[0].initialise(lnk, densityIC);
+        streamingDensityIm[0].initialise(lnk, zeroVec);
+        streamingVelocityRe[0].initialise(lnk, velocityIC);
+        streamingVelocityIm[0].initialise(lnk, zeroVec);
+        streamingTemperatureRe[0].initialise(lnk, temperatureIC);
+        streamingTemperatureIm[0].initialise(lnk, zeroVec);
+        streamingMatterRatioRe[0].initialise(lnkFT, oneVecFT);
+        streamingMatterRatioIm[0].initialise(lnkFT, zeroVecFT);
+        streamingThetaMatterRatioRe[0].initialise(lnkFT, oneVecFT);
+        streamingThetaMatterRatioIm[0].initialise(lnkFT, zeroVecFT);
+
+        const double velFactorFromTheta = -1.0 / (std::sqrt(aIC) * velocityRatio);
+        std::vector<std::vector<double>> dReAll(nMu, densityIC), dImAll(nMu, zeroVec);
+        std::vector<std::vector<double>> vReAll(nMu, velocityIC), vImAll(nMu, zeroVec);
+        std::vector<std::vector<double>> tReAll(nMu, temperatureIC), tImAll(nMu, zeroVec);
+
+        for (size_t imu = 1; imu < nMu; ++imu) {
+          std::vector<double> cBcRe(nkFT), cBcIm(nkFT), cThRe(nkFT), cThIm(nkFT), rTRe(nkFT), rTIm(nkFT);
+          std::vector<double> rMRe(nkFT), rMIm(nkFT), rThMRe(nkFT), rThMIm(nkFT);
+          for (size_t ik = 0; ik < nkFT; ++ik) {
+            const size_t idx = ik * nMu + imu;
+            cBcRe[ik] = ft.corrBcComplex[idx].real();
+            cBcIm[ik] = ft.corrBcComplex[idx].imag();
+            cThRe[ik] = ft.corrThetaComplex[idx].real();
+            cThIm[ik] = ft.corrThetaComplex[idx].imag();
+            rTRe[ik] = ft.ratioTComplex[idx].real();
+            rTIm[ik] = ft.ratioTComplex[idx].imag();
+            rMRe[ik] = ft.ratioMatterComplex[idx].real();
+            rMIm[ik] = ft.ratioMatterComplex[idx].imag();
+            rThMRe[ik] = ft.ratioThetaMatterComplex[idx].real();
+            rThMIm[ik] = ft.ratioThetaMatterComplex[idx].imag();
+          }
+          streamingMatterRatioRe[imu].initialise(lnkFT, rMRe);
+          streamingMatterRatioIm[imu].initialise(lnkFT, rMIm);
+          streamingThetaMatterRatioRe[imu].initialise(lnkFT, rThMRe);
+          streamingThetaMatterRatioIm[imu].initialise(lnkFT, rThMIm);
+          tools::numerics::Interpolator<double> sBcRe, sBcIm, sThRe, sThIm, sTRe, sTIm;
+          sBcRe.initialise(lnkFT, cBcRe); sBcIm.initialise(lnkFT, cBcIm);
+          sThRe.initialise(lnkFT, cThRe); sThIm.initialise(lnkFT, cThIm);
+          sTRe.initialise(lnkFT, rTRe);   sTIm.initialise(lnkFT, rTIm);
+
+          for (size_t i = 0; i < kNodes.size(); ++i) {
+            const double lk = lnk[i];
+            const double tc = norm * std::exp(lnCdm(lk));
+            dReAll[imu][i] = tc * (cambBc(lk) + sBcRe(lk));
+            dImAll[imu][i] = tc * sBcIm(lk);
+            const double thRe = tc * (cambTheta(lk) + sThRe(lk));
+            const double thIm = tc * sThIm(lk);
+            vReAll[imu][i] = velFactorFromTheta * thRe;
+            vImAll[imu][i] = velFactorFromTheta * thIm;
+            tReAll[imu][i] = tc * sTRe(lk);
+            tImAll[imu][i] = tc * sTIm(lk);
+          }
+          streamingDensityRe[imu].initialise(lnk, dReAll[imu]);
+          streamingDensityIm[imu].initialise(lnk, dImAll[imu]);
+          streamingVelocityRe[imu].initialise(lnk, vReAll[imu]);
+          streamingVelocityIm[imu].initialise(lnk, vImAll[imu]);
+          streamingTemperatureRe[imu].initialise(lnk, tReAll[imu]);
+          streamingTemperatureIm[imu].initialise(lnk, tImAll[imu]);
+        }
+
+        // Angle-averaged variances over (ln k, mu in [0, 1]) when streaming is anisotropic
+        varianceDensity = 0.0;
+        varianceVelocity = 0.0;
+        double varianceTStream = 0.0;
+        const double dmu = 1.0 / double(nMu - 1);
+        for (size_t i = 0; i + 1 < lnk.size(); ++i) {
+          const double k1 = std::exp(lnk[i]), k2 = std::exp(lnk[i + 1]), dlnk = lnk[i + 1] - lnk[i];
+          double d2_1 = 0, d2_2 = 0, v2_1 = 0, v2_2 = 0, t2_1 = 0, t2_2 = 0;
+          const double vScale1 = std::sqrt(aIC) * velocityRatio / k1;
+          const double vScale2 = std::sqrt(aIC) * velocityRatio / k2;
+          for (size_t imu = 0; imu < nMu; ++imu) {
+            const double wm = (imu == 0 || imu == nMu - 1) ? 0.5 * dmu : dmu;
+            d2_1 += wm * (dReAll[imu][i] * dReAll[imu][i] + dImAll[imu][i] * dImAll[imu][i]);
+            d2_2 += wm * (dReAll[imu][i + 1] * dReAll[imu][i + 1] + dImAll[imu][i + 1] * dImAll[imu][i + 1]);
+            v2_1 += wm * (vReAll[imu][i] * vReAll[imu][i] + vImAll[imu][i] * vImAll[imu][i]) * vScale1 * vScale1;
+            v2_2 += wm * (vReAll[imu][i + 1] * vReAll[imu][i + 1] + vImAll[imu][i + 1] * vImAll[imu][i + 1]) * vScale2 * vScale2;
+            t2_1 += wm * (tReAll[imu][i] * tReAll[imu][i] + tImAll[imu][i] * tImAll[imu][i]);
+            t2_2 += wm * (tReAll[imu][i + 1] * tReAll[imu][i + 1] + tImAll[imu][i + 1] * tImAll[imu][i + 1]);
+          }
+          varianceDensity += 0.5 * dlnk * (std::pow(k1, ns + 3) * d2_1 + std::pow(k2, ns + 3) * d2_2);
+          varianceVelocity += 0.5 * dlnk * (std::pow(k1, ns + 3) * v2_1 + std::pow(k2, ns + 3) * v2_2);
+          varianceTStream += 0.5 * dlnk * (std::pow(k1, ns + 3) * t2_1 + std::pow(k2, ns + 3) * t2_2);
+        }
+        varianceDensity *= amplitudeAtZ0 / (2 * M_PI * M_PI);
+        varianceVelocity *= amplitudeAtZ0 / (2 * M_PI * M_PI);
+        gasTemperatureTransfer.initialise(lnk, temperatureIC);
+        logging::entry() << "  sigma(delta_T) at z_IC over table k-range  = "
+                         << std::sqrt(varianceTStream * amplitudeAtZ0 / (2 * M_PI * M_PI)) << " (angle-averaged)"
+                         << std::endl;
+      } else if (haveFiniteTemperature) {
         gasTemperatureTransfer.initialise(lnk, temperatureIC);
         double varianceT = 0;
         for (size_t i = 0; i + 1 < lnk.size(); ++i) {
@@ -639,6 +914,72 @@ namespace cosmology {
     //! Largest wavenumber (h/Mpc) for which the relative modes are tabulated
     double getRelativeModeKmax() const { return std::exp(relativeLnKMax); }
 
+    bool hasAnisotropicTransfer(particle::species transferType) const override {
+      if (!(haveFiniteTemperature && finiteTemperatureTable.hasStreaming))
+        return false;
+      return transferType == particle::species::relative_density ||
+             transferType == particle::species::relative_velocity ||
+             transferType == particle::species::gas_temperature;
+    }
+
+    std::array<double, 3> getAnisotropicDirection() const override {
+      return finiteTemperatureTable.direction;
+    }
+
+    std::complex<CoordinateType> complexAmplitude(CoordinateType k, CoordinateType mu,
+                                                  particle::species transferType) const override {
+      if (!relativeModesPrepared)
+        throw std::runtime_error("Baryon-CDM relative modes requested before prepareRelativeModes was called");
+      if (!hasAnisotropicTransfer(transferType))
+        return std::complex<CoordinateType>(signedAmplitude(k, transferType), CoordinateType(0));
+      if (k <= CoordinateType(0))
+        return std::complex<CoordinateType>(0, 0);
+      const double lnk = std::log(double(k));
+      if (lnk < relativeLnKMin || lnk > relativeLnKMax)
+        return std::complex<CoordinateType>(0, 0);
+
+      const std::vector<tools::numerics::Interpolator<double>> *reSp = nullptr;
+      const std::vector<tools::numerics::Interpolator<double>> *imSp = nullptr;
+      if (transferType == particle::species::relative_density) {
+        reSp = &streamingDensityRe; imSp = &streamingDensityIm;
+      } else if (transferType == particle::species::relative_velocity) {
+        reSp = &streamingVelocityRe; imSp = &streamingVelocityIm;
+      } else if (transferType == particle::species::gas_temperature) {
+        reSp = &streamingTemperatureRe; imSp = &streamingTemperatureIm;
+      } else {
+        return std::complex<CoordinateType>(signedAmplitude(k, transferType), CoordinateType(0));
+      }
+
+      const size_t nMu = finiteTemperatureTable.mu.size();
+      const double absMu = std::abs(double(mu));
+      double tr = 0.0, ti = 0.0;
+      if (absMu == 0.0) {
+        tr = (*reSp)[0](lnk);
+        ti = 0.0;
+      } else if (absMu >= 1.0) {
+        tr = (*reSp)[nMu - 1](lnk);
+        ti = (*imSp)[nMu - 1](lnk);
+      } else {
+        // 4-point cubic Lagrange interpolation on the uniform mu grid in [0, 1]
+        const double u = absMu * double(nMu - 1);
+        const int m0 = std::clamp<int>(int(std::floor(u)) - 1, 0, int(nMu) - 4);
+        const double t = u - double(m0);
+        const double w[4] = {-(t - 1.0) * (t - 2.0) * (t - 3.0) / 6.0,
+                             +0.5 * t * (t - 2.0) * (t - 3.0),
+                             -0.5 * t * (t - 1.0) * (t - 3.0),
+                             +t * (t - 1.0) * (t - 2.0) / 6.0};
+        for (int q = 0; q < 4; ++q) {
+          tr += w[q] * (*reSp)[size_t(m0 + q)](lnk);
+          ti += w[q] * (*imSp)[size_t(m0 + q)](lnk);
+        }
+      }
+      if (mu < CoordinateType(0))
+        ti = -ti;
+
+      const double amp = std::sqrt(double(amplitudeAtZ0) * std::pow(double(k), double(ns)));
+      return std::complex<CoordinateType>(CoordinateType(amp * tr), CoordinateType(amp * ti));
+    }
+
     CoordinateType signedAmplitude(CoordinateType k, particle::species transferType) const override {
       if (!relativeModesPrepared)
         throw std::runtime_error("Baryon-CDM relative modes requested before prepareRelativeModes was called");
@@ -665,7 +1006,111 @@ namespace cosmology {
       return std::sqrt(amplitudeAtZ0 * std::pow(k, ns)) * transfer;
     }
 
+    //! Evaluate complex streaming ratio R_m(k, mu) = delta_m^FT(k, mu) / delta_m^FT(k, 0)
+    std::complex<CoordinateType> matterStreamingMultiplier(CoordinateType k, CoordinateType mu) const {
+      return evalStreamingRatioSplines(k, mu, streamingMatterRatioRe, streamingMatterRatioIm);
+    }
+
+    //! Evaluate complex streaming velocity ratio R_{theta_m}(k, mu) = theta_m^FT(k, mu) / theta_m^FT(k, 0)
+    std::complex<CoordinateType> thetaMatterStreamingMultiplier(CoordinateType k, CoordinateType mu) const {
+      return evalStreamingRatioSplines(k, mu, streamingThetaMatterRatioRe, streamingThetaMatterRatioIm);
+    }
+
+    /*! \brief Apply R_m(k, mu) to the multi-level total-matter field and populate velCorrDiffField with
+     *         [R_{theta_m}(k, mu) - R_m(k, mu)] * velScaleRatio * delta_m(k, 0) for first-order velocity generation.
+     *
+     *  Both matterField and velCorrDiffField must initially contain the unmodified isotropic matter overdensity
+     *  (after any genetic modifications/constraints). Modes with mu == 0 are left bit-identical in matterField
+     *  and set to exact zero in velCorrDiffField.
+     */
+    void applyMatterStreamingToField(fields::OutputField<DataType> &matterField,
+                                     fields::OutputField<DataType> &velCorrDiffField,
+                                     CoordinateType velScaleRatio) const {
+      if (!hasCoherentStreaming()) return;
+      matterField.toFourier();
+      velCorrDiffField.toFourier();
+      const auto dir = this->getAnisotropicDirection();
+      for (size_t lvl = 0; lvl < matterField.getNumLevels(); ++lvl) {
+        auto &fMatter = matterField.getFieldForLevel(lvl);
+        auto &fVelDiff = velCorrDiffField.getFieldForLevel(lvl);
+        const auto &grid = fMatter.getGrid();
+        const CoordinateType kMin = grid.getFourierKmin();
+        const int nyq = tools::numerics::fourier::getNyquistModeThatMustBeReal(grid);
+
+        fVelDiff.forEachFourierCellInt([kMin, nyq, dir, velScaleRatio, this]
+                                         (std::complex<CoordinateType> existingVal, int ix, int iy, int iz) {
+          if (ix == 0 && iy == 0 && iz == 0)
+            return std::complex<CoordinateType>(0, 0);
+          const CoordinateType kx = ix * kMin, ky = iy * kMin, kz = iz * kMin;
+          const CoordinateType k = std::sqrt(kx * kx + ky * ky + kz * kz);
+          const int ixAdv = (std::abs(ix) == nyq) ? 0 : ix;
+          const int iyAdv = (std::abs(iy) == nyq) ? 0 : iy;
+          const int izAdv = (std::abs(iz) == nyq) ? 0 : iz;
+          const double iNorm = std::sqrt(double(ix) * ix + double(iy) * iy + double(iz) * iz);
+          double muD = (ixAdv * dir[0] + iyAdv * dir[1] + izAdv * dir[2]) / iNorm;
+          if (std::abs(muD) <= 1e-13)
+            return std::complex<CoordinateType>(0, 0);
+          muD = std::clamp(muD, -1.0, 1.0);
+          const CoordinateType mu = CoordinateType(muD);
+          const auto Rm = this->matterStreamingMultiplier(k, mu);
+          const auto Rth = this->thetaMatterStreamingMultiplier(k, mu);
+          return existingVal * ((Rth - Rm) * velScaleRatio);
+        });
+
+        fMatter.forEachFourierCellInt([kMin, nyq, dir, this]
+                                        (std::complex<CoordinateType> existingVal, int ix, int iy, int iz) {
+          if (ix == 0 && iy == 0 && iz == 0)
+            return existingVal;
+          const CoordinateType kx = ix * kMin, ky = iy * kMin, kz = iz * kMin;
+          const CoordinateType k = std::sqrt(kx * kx + ky * ky + kz * kz);
+          const int ixAdv = (std::abs(ix) == nyq) ? 0 : ix;
+          const int iyAdv = (std::abs(iy) == nyq) ? 0 : iy;
+          const int izAdv = (std::abs(iz) == nyq) ? 0 : iz;
+          const double iNorm = std::sqrt(double(ix) * ix + double(iy) * iy + double(iz) * iz);
+          double muD = (ixAdv * dir[0] + iyAdv * dir[1] + izAdv * dir[2]) / iNorm;
+          if (std::abs(muD) <= 1e-13)
+            return existingVal;
+          muD = std::clamp(muD, -1.0, 1.0);
+          return existingVal * this->matterStreamingMultiplier(k, CoordinateType(muD));
+        });
+      }
+    }
+
   protected:
+
+    std::complex<CoordinateType> evalStreamingRatioSplines(
+      CoordinateType k, CoordinateType mu,
+      const std::vector<tools::numerics::Interpolator<double>> &reSp,
+      const std::vector<tools::numerics::Interpolator<double>> &imSp) const {
+      if (!hasCoherentStreaming() || k <= CoordinateType(0) || std::abs(double(mu)) <= 1e-14)
+        return std::complex<CoordinateType>(CoordinateType(1), CoordinateType(0));
+      const double lnkRaw = std::log(double(k));
+      if (lnkRaw > streamingRatioLnKMax)
+        return std::complex<CoordinateType>(CoordinateType(1), CoordinateType(0));
+      const double lnk = std::max(lnkRaw, streamingRatioLnKMin);
+      const size_t nMu = finiteTemperatureTable.mu.size();
+      const double absMu = std::abs(double(mu));
+      double tr = 0.0, ti = 0.0;
+      if (absMu >= 1.0) {
+        tr = reSp[nMu - 1](lnk);
+        ti = imSp[nMu - 1](lnk);
+      } else {
+        const double u = absMu * double(nMu - 1);
+        const int m0 = std::clamp<int>(int(std::floor(u)) - 1, 0, int(nMu) - 4);
+        const double t = u - double(m0);
+        const double w[4] = {-(t - 1.0) * (t - 2.0) * (t - 3.0) / 6.0,
+                             +0.5 * t * (t - 2.0) * (t - 3.0),
+                             -0.5 * t * (t - 1.0) * (t - 3.0),
+                             +t * (t - 1.0) * (t - 2.0) / 6.0};
+        for (int q = 0; q < 4; ++q) {
+          tr += w[q] * reSp[size_t(m0 + q)](lnk);
+          ti += w[q] * imSp[size_t(m0 + q)](lnk);
+        }
+      }
+      if (mu < CoordinateType(0))
+        ti = -ti;
+      return std::complex<CoordinateType>(CoordinateType(tr), CoordinateType(ti));
+    }
 
       //! \brief This function imports data from a CAMB file, supplied as a file-name string argument (filename).
       //! Both pre-2015 and post-2015 formats can be used, and the function will detect which.

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <string>
 #include <cmath>
+#include <iomanip>
+#include <fstream>
 #include "src/simulation/particles/species.hpp"
 
 namespace io {
@@ -79,6 +81,9 @@ namespace io {
       std::shared_ptr<particle::CombinedScalarField<DataType>> relativeDensity; //!< delta_bc
       std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity; //!< velocities = v_bc
       RelativeModeGasOptions<DataType> gasOptions; //!< PPT / SPT gas and monofonIC legacy conventions
+      std::shared_ptr<particle::CombinedScalarField<DataType>> gasTemperature; //!< delta_T (finite_temperature only)
+      Coordinate<T> bulkRelativeVelocityKms{0, 0, 0}; //!< Uniform patch V_bc(z_start) in proper peculiar km/s
+      bool hasBulkVelocity = false;
 
       // --- Cosmological mass fractions ---
       T fbaryon; //!< Omega_b / Omega_m
@@ -118,13 +123,18 @@ namespace io {
                    size_t subsample,
                    size_t supersample,
                    std::vector<std::vector<size_t>> &input_mask,
-                   std::vector<std::shared_ptr<fields::OutputField<DataType>>> outFields) :
+                   std::vector<std::shared_ptr<fields::OutputField<DataType>>> outFields,
+                   std::shared_ptr<particle::CombinedScalarField<DataType>> gasTemp = nullptr,
+                   Coordinate<T> bulkVbcKms = {0, 0, 0}) :
         outputFilename(fname),
         cosmology(cosmology),
         pvarValue(pvarValue),
         relativeDensity(relDensity),
         relativeVelocity(relVelocity),
         gasOptions(gasOpts),
+        gasTemperature(gasTemp),
+        bulkRelativeVelocityKms(bulkVbcKms),
+        hasBulkVelocity(bulkVbcKms.x != T(0) || bulkVbcKms.y != T(0) || bulkVbcKms.z != T(0)),
         fbaryon(T(0)),
         fc(T(0)) {
 
@@ -154,6 +164,35 @@ namespace io {
         for (size_t level = 0; level < this->context.getNumLevels(); ++level) {
           writeGrid(this->context.getGridForLevel(level), level);
         }
+
+        if (gasTemperature) {
+          const double Tb = cosmology.gasTemperatureAtIC;
+          const double mu = cosmology.gasMeanMolecularWeight;
+          const double T2 = (mu > 0.0) ? (Tb / mu) : 0.0;
+          const double vbcMag = std::sqrt(double(bulkRelativeVelocityKms.x * bulkRelativeVelocityKms.x +
+                                                 bulkRelativeVelocityKms.y * bulkRelativeVelocityKms.y +
+                                                 bulkRelativeVelocityKms.z * bulkRelativeVelocityKms.z));
+          const std::string metaFilename = outputFilename + "_temperature.txt";
+          std::ofstream meta(metaFilename);
+          if (!meta)
+            throw std::runtime_error("Could not write grafic gas temperature metadata file " + metaFilename);
+          meta << std::setprecision(12)
+               << "# genetIC grafic gas temperature metadata (first-order finite-temperature ICs)\n"
+               << "# RAMSES sets T/mu = (1 + ic_tempb) * T2_start; set T2_start_ic = " << T2
+               << " in &INIT_PARAMS to match the IC mean T_b/mu.\n"
+               << "z_start = " << cosmology.redshift << "\n"
+               << "a_start = " << cosmology.scalefactor << "\n"
+               << "T_b_K = " << Tb << "\n"
+               << "mu = " << mu << "\n"
+               << "T2_start_K = " << T2 << "\n"
+               << "V_bc_kms = " << vbcMag << "\n"
+               << "V_bc_x_kms = " << bulkRelativeVelocityKms.x << "\n"
+               << "V_bc_y_kms = " << bulkRelativeVelocityKms.y << "\n"
+               << "V_bc_z_kms = " << bulkRelativeVelocityKms.z << "\n";
+          logging::entry() << "  grafic gas temperature: wrote ic_tempb (= delta_T) on all " << context.getNumLevels()
+                           << " level(s) and " << metaFilename << " (mean T_b = " << Tb << " K, mu = " << mu
+                           << ", T_b/mu = " << T2 << " K)" << std::endl;
+        }
       }
 
     protected:
@@ -171,7 +210,12 @@ namespace io {
           relativeDensity ? relativeDensity->makeEvaluatorForGrid(targetGrid) : nullptr;
         auto relativeVelocityEvaluator =
           relativeVelocity ? relativeVelocity->makeParticleEvaluatorForGrid(targetGrid) : nullptr;
+        auto gasTemperatureEvaluator =
+          gasTemperature ? gasTemperature->makeEvaluatorForGrid(targetGrid) : nullptr;
         const float fb = static_cast<float>(fbaryon), fcdm = static_cast<float>(fc);
+        const Coordinate<float> bulkVbc(static_cast<float>(bulkRelativeVelocityKms.x),
+                                        static_cast<float>(bulkRelativeVelocityKms.y),
+                                        static_cast<float>(bulkRelativeVelocityKms.z));
 
         // PPT gas (relative modes on, grafic_use_spt off): computed for the whole grid first
         const bool usePPT = relativeDensityEvaluator && !gasOptions.useSPT;
@@ -191,21 +235,26 @@ namespace io {
         std::string thisGridFilename = outputFilename + "_" + std::to_string(effective_size);
         mkdir(thisGridFilename.c_str(), 0777);
 
-        // The 14 float fields, in a fixed logical order. The baryon-specific files (ic_velb*, ic_deltac, ic_massc) are
+        // The float fields, in a fixed logical order. The baryon-specific files (ic_velb*, ic_deltac, ic_massc) are
         // written only with relative modes on: without them velb = velc, deltac = deltab and massc = f_c, which is what
         // RAMSES assumes when they are absent, and the output stays identical to upstream genetIC.
+        // With finite_temperature on, ic_tempb = delta_T (fractional gas temperature fluctuation; at z ~ 100 residual
+        // x_e ~ 3e-4 makes |delta_(1/mu) / delta_T| < 1e-4, and RAMSES-RT recomputes equilibrium mu at startup) is
+        // written on every level with identical header, centering/offsets and zoom handling as ic_deltab.
         const std::vector<std::string> fieldNames = {
           "ic_velcx", "ic_velcy", "ic_velcz",
           "ic_velbx", "ic_velby", "ic_velbz",
           "ic_poscx", "ic_poscy", "ic_poscz",
           "ic_deltab", "ic_refmap", "ic_pvar_00001",
-          "ic_deltac", "ic_massc"};
+          "ic_deltac", "ic_massc", "ic_tempb"};
         const bool writeBaryonFields = static_cast<bool>(relativeDensity);
+        const bool writeTempField = static_cast<bool>(gasTemperatureEvaluator);
         std::vector<int> slot(fieldNames.size(), -1);   // logical field -> index in files, or -1 if not written
         std::vector<tools::MemMapFileWriter> files;
         for (size_t m = 0; m < fieldNames.size(); ++m) {
-          const bool baryonOnly = (m >= 3 && m <= 5) || m >= 12;
+          const bool baryonOnly = (m >= 3 && m <= 5) || m == 12 || m == 13;
           if (baryonOnly && !writeBaryonFields) continue;
+          if (m == 14 && !writeTempField) continue;
           slot[m] = static_cast<int>(files.size());
           files.emplace_back(thisGridFilename + "/" + fieldNames[m]);
           writeHeaderForGrid(files.back(), targetGrid);
@@ -215,6 +264,7 @@ namespace io {
         writeHeaderForGrid(files.back(), targetGrid);
 
         
+        std::string massError;
         for (size_t i_z = 0; i_z < targetGrid.size; ++i_z) {
           pb.tick();
 
@@ -251,6 +301,11 @@ namespace io {
             if (usePPT)
               deltab = static_cast<float>(pptRho[ippt]);
             float massc  = fcdm * (1.0f - fb * deltabc);
+            if (relativeDensityEvaluator && !(massc > 0.0f && (1.0f + fcdm * deltabc) > 0.0f)) {
+#pragma omp critical
+              if (massError.empty())
+                massError = "Non-positive species mass factor in grafic output from baryon-CDM delta_bc";
+            }
 
               float maskVal = this->mask->isInMask(level, i);
               float pvar = pvarValue * maskVal;
@@ -270,6 +325,14 @@ namespace io {
                 velbx = static_cast<float>(pptVel[0][ippt]) + c * vbc.x;
                 velby = static_cast<float>(pptVel[1][ippt]) + c * vbc.y;
                 velbz = static_cast<float>(pptVel[2][ippt]) + c * vbc.z;
+              }
+              if (hasBulkVelocity) {
+                velcx -= fb * bulkVbc.x;
+                velcy -= fb * bulkVbc.y;
+                velcz -= fb * bulkVbc.z;
+                velbx += fcdm * bulkVbc.x;
+                velby += fcdm * bulkVbc.y;
+                velbz += fcdm * bulkVbc.z;
               }
 
               // CDM velocities
@@ -293,12 +356,17 @@ namespace io {
               if (slot[11] >= 0) varMaps[slot[11]][file_index] = pvar;
               if (slot[12] >= 0) varMaps[slot[12]][file_index] = deltac;
               if (slot[13] >= 0) varMaps[slot[13]][file_index] = massc;
+              if (slot[14] >= 0)
+                varMaps[slot[14]][file_index] =
+                  static_cast<float>(tools::datatypes::real_part_if_complex((*gasTemperatureEvaluator)[i]));
 
               // CDM particle IDs
               idMap[file_index] = global_index;
             }
           }
         }
+        if (!massError.empty())
+          throw std::runtime_error(massError);
 
         iordOffset += targetGrid.size3;
       }
@@ -347,9 +415,25 @@ namespace io {
         std::array<std::vector<double>, 3> dispVel;
         // Higher-order LPT (Hahn, Rampf & Uhlemann 2021; monofonIC): the gas phase includes the 2LPT potential, built
         // from the same Psi_2 the particles get, and the current is normalised with the LPT first-order factor.
-        // Unwrap velocity-offset wrappers to reach the LPT evaluator; the offset itself is added back below.
+        // Unwrap velocity-offset and streaming-velocity-correction wrappers to reach the LPT evaluator;
+        // uniform offsets and spatially varying Delta v_m(q) are added back explicitly below.
         const particle::ParticleEvaluator<DataType> *base = &dm;
-        while (auto off = dynamic_cast<const particle::OffsetEvaluator<DataType> *>(base)) base = off->getUnderlying().get();
+        const particle::VelocityCorrectionEvaluator<DataType> *velCorr = nullptr;
+        Coordinate<T> velOffsetInternal(0, 0, 0);
+        while (true) {
+          if (auto off = dynamic_cast<const particle::OffsetEvaluator<DataType> *>(base)) {
+            const auto vo = off->getVelOffset();
+            velOffsetInternal.x += tools::datatypes::real_part_if_complex(vo.x);
+            velOffsetInternal.y += tools::datatypes::real_part_if_complex(vo.y);
+            velOffsetInternal.z += tools::datatypes::real_part_if_complex(vo.z);
+            base = off->getUnderlying().get();
+          } else if (auto vc = dynamic_cast<const particle::VelocityCorrectionEvaluator<DataType> *>(base)) {
+            velCorr = vc;
+            base = vc->getUnderlying().get();
+          } else {
+            break;
+          }
+        }
         auto lpt = dynamic_cast<const particle::LPTParticleEvaluator<DataType, T> *>(base);
         std::vector<double> phi2;
         if (lpt && lpt->getLPTOrder() >= 2) {
@@ -365,12 +449,6 @@ namespace io {
               }
           phi2 = particle::ppt::potentialFromDisplacement(psi2, n, h);
         }
-        // uniform velocity offset carried by the wrappers (setOffset, lpt_fix_velocity); the PPT current does not see it
-        Coordinate<T> velOffsetInternal(0, 0, 0);
-        {
-          const size_t i0 = targetGrid.getIndexFromCoordinateNoWrap(0, 0, 0);
-          velOffsetInternal = dm.getParticleNoOffset(i0).vel - base->getParticleNoOffset(i0).vel;
-        }
         const double s = particle::ppt::evolve(n, h, delta, amp2, rho, dispVel, phi2.empty() ? nullptr : &phi2);
         if (!periodic) {
           particle::ppt::shift(rho, n, h, meanDisp);
@@ -380,11 +458,20 @@ namespace io {
                              velFactor; // -> grafic km/s
         for (int d = 0; d < 3; ++d) vel[d].assign(N, 0);
 #pragma omp parallel for
-        for (size_t j = 0; j < N; ++j) {
-          if (!periodic) rho[j] += meanDelta;
-          for (int d = 0; d < 3; ++d)
-            vel[d][j] = ratio * (dispVel[d][j] + (periodic ? 0.0 : meanDisp[d])) + velOffsetInternal[d] * velFactor;
-        }
+        for (int x = 0; x < n; ++x)
+          for (int y = 0; y < n; ++y)
+            for (int z = 0; z < n; ++z) {
+              const size_t i = targetGrid.getIndexFromCoordinateNoWrap(x, y, z);
+              const size_t j = particle::ppt::at(n, x, y, z);
+              if (!periodic) rho[j] += meanDelta;
+              const Coordinate<T> dvCorr = velCorr ? velCorr->getVelocityDelta(i) : Coordinate<T>(0, 0, 0);
+              for (int d = 0; d < 3; ++d) {
+                double vCell = ratio * (dispVel[d][j] + (periodic ? 0.0 : meanDisp[d])) +
+                               velOffsetInternal[d] * velFactor;
+                if (velCorr) vCell += dvCorr[d] * velFactor;
+                vel[d][j] = vCell;
+              }
+            }
         logging::entry() << "  grafic level " << level << ": PPT gas, hbar*D+ = " << s << " (Mpc/h)^2"
                          << (periodic ? " (periodic)" : ", grid-mean delta and displacement restored") << std::endl;
       }
@@ -433,12 +520,14 @@ namespace io {
               size_t subsample,
               size_t supersample,
               std::vector<std::vector<size_t>> &input_mask,
-              std::vector<std::shared_ptr<fields::OutputField<DataType>>> &outputFields) {
+              std::vector<std::shared_ptr<fields::OutputField<DataType>>> &outputFields,
+              std::shared_ptr<particle::CombinedScalarField<DataType>> gasTemperature = nullptr,
+              Coordinate<T> bulkRelativeVelocityKms = {0, 0, 0}) {
 
       GraficOutput<DataType> output(filename, context, generators,
                                     cosmology, relativeDensity, relativeVelocity, gasOptions, pvarValue,
                                     center, subsample, supersample,
-                                    input_mask, outputFields);
+                                    input_mask, outputFields, gasTemperature, bulkRelativeVelocityKms);
       output.write();
     }
 

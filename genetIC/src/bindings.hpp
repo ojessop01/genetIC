@@ -62,6 +62,9 @@ void setup_parser(tools::ClassDispatch<ICType, void> &dispatch) {
     dispatch.add_class_route("streaming_velocity", &ICType::setStreamingVelocity);
     dispatch.add_class_route("camb_relative", &ICType::setRelativeModeCamb);
     dispatch.add_class_route("finite_temperature", &ICType::setFiniteTemperature);
+    dispatch.add_class_route("streaming_patch_sigma", &ICType::setStreamingPatchSigma);
+    dispatch.add_class_route("streaming_patch_kms", &ICType::setStreamingPatchKms);
+    dispatch.add_class_route("streaming_patch_direction", &ICType::setStreamingPatchDirection);
     dispatch.add_class_route("grafic_use_spt", &ICType::setGraficUseSPT);
     dispatch.add_class_route("relative_modes_monofonic_legacy", &ICType::setRelativeModesMonofonicLegacy);
     // Gadget options

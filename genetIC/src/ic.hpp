@@ -171,6 +171,12 @@ protected:
   //! First-order finite-temperature modes (finite_temperature command): delta_bc, v_bc and delta_T at z_IC from the
   //! finite-temperature linear solve on CAMB inputs; implies streaming_velocity
   bool finiteTemperatureEnabled = false;
+  //! Coherent patch baryon-CDM streaming velocity options (require finite_temperature)
+  cosmology::StreamingPatchMode streamingPatchMode = cosmology::StreamingPatchMode::None;
+  double streamingPatchValue = 0.0;
+  std::array<double, 3> streamingPatchDirection{1.0, 0.0, 0.0};
+  bool streamingPatchDirectionSet = false;
+  Coordinate<T> coherentStreamingVelocityKms{0, 0, 0}; //!< V_bc(z_IC) in proper peculiar km/s
   //! White noise with the gas temperature transfer delta_T applied (only if finiteTemperatureEnabled)
   std::shared_ptr<fields::OutputField<GridDataType>> gasTemperatureField;
   //! ... combined across levels
@@ -189,6 +195,9 @@ protected:
   std::shared_ptr<particle::CombinedScalarField<GridDataType>> relativeDensity;
   //! Zeldovich generator on relativeVelocityField; its particle velocities are v_bc
   std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> relativeVelocityGenerator;
+  //! First-order total-matter velocity correction [R_{theta_m}(k,mu) - R_m(k,mu)] * delta_m(k,0) when V_bc > 0
+  std::shared_ptr<fields::OutputField<GridDataType>> matterVelocityCorrectionField;
+  std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> matterVelocityCorrectionGenerator;
 
   //! High-pass filtering scale defined for variance calculations
   T variance_filterscale = -1.0;
@@ -420,6 +429,39 @@ public:
     this->streamingVelocityEnabled = true;
     logging::entry() << "First-order finite-temperature modes: enabled (implies isocurvature and streaming_velocity on)"
                      << endl;
+  }
+
+  //! Set coherent patch baryon-CDM streaming wind at z_IC in units of the barotropic 3D RMS sigma_vbc(z_IC)
+  void setStreamingPatchSigma(T nSigma) {
+    if (!(std::isfinite(double(nSigma)) && nSigma >= T(0)))
+      throw std::runtime_error("streaming_patch_sigma must be finite and non-negative");
+    if (streamingPatchMode == cosmology::StreamingPatchMode::Kms)
+      throw std::runtime_error("Cannot combine streaming_patch_sigma and streaming_patch_kms");
+    streamingPatchMode = cosmology::StreamingPatchMode::Sigma;
+    streamingPatchValue = double(nSigma);
+    logging::entry() << "Coherent patch baryon-CDM streaming velocity: " << nSigma << " sigma_vbc at z_IC" << endl;
+  }
+
+  //! Set coherent patch baryon-CDM streaming wind at z_IC directly in proper peculiar km/s
+  void setStreamingPatchKms(T vKms) {
+    if (!(std::isfinite(double(vKms)) && vKms >= T(0)))
+      throw std::runtime_error("streaming_patch_kms must be finite and non-negative");
+    if (streamingPatchMode == cosmology::StreamingPatchMode::Sigma)
+      throw std::runtime_error("Cannot combine streaming_patch_sigma and streaming_patch_kms");
+    streamingPatchMode = cosmology::StreamingPatchMode::Kms;
+    streamingPatchValue = double(vKms);
+    logging::entry() << "Coherent patch baryon-CDM streaming velocity: " << vKms << " km/s (peculiar) at z_IC" << endl;
+  }
+
+  //! Set the direction vector (normalised internally) of the coherent patch baryon-CDM streaming wind V_bc
+  void setStreamingPatchDirection(T dx, T dy, T dz) {
+    const double norm = std::sqrt(double(dx) * double(dx) + double(dy) * double(dy) + double(dz) * double(dz));
+    if (!(std::isfinite(norm) && norm > 0.0))
+      throw std::runtime_error("streaming_patch_direction must be a non-zero finite vector");
+    streamingPatchDirection = {double(dx) / norm, double(dy) / norm, double(dz) / norm};
+    streamingPatchDirectionSet = true;
+    logging::entry() << "Coherent patch streaming direction (unit): (" << streamingPatchDirection[0] << ", "
+                     << streamingPatchDirection[1] << ", " << streamingPatchDirection[2] << ")" << endl;
   }
 
   //! Use a separate CAMB transfer file, output at redshift z, for the baryon-CDM relative modes
@@ -1034,7 +1076,14 @@ public:
     if (camb == nullptr)
       throw std::runtime_error("isocurvature / streaming_velocity need a CAMB transfer function (camb command)");
 
-    camb->prepareRelativeModes(cosmology, streamingVelocityEnabled, relativeModesMonofonicLegacy);
+    double kMaxGrid = 0.0;
+    for (size_t lvl = 0; lvl < multiLevelContext.getNumLevels(); ++lvl)
+      kMaxGrid = std::max(kMaxGrid, double(multiLevelContext.getGridForLevel(lvl).getFourierKmax()));
+
+    camb->setStreamingPatch(streamingPatchMode, streamingPatchValue, streamingPatchDirection,
+                            streamingPatchDirectionSet);
+    camb->prepareRelativeModes(cosmology, streamingVelocityEnabled, relativeModesMonofonicLegacy, kMaxGrid);
+    coherentStreamingVelocityKms = camb->getCoherentStreamingVelocityKms();
 
     relativeDensityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
     relativeDensityField->applyPowerSpectrumFor(particle::species::relative_density);
@@ -1050,10 +1099,6 @@ public:
       camb->writeFiniteTemperatureTable(getOutputPath() + "_finite_temperature.dat");
       cosmology.gasTemperatureAtIC = camb->getFiniteTemperatureMeanTemperature();
       cosmology.gasMeanMolecularWeight = camb->getFiniteTemperatureMeanMolecularWeight();
-      if (outputFormat == io::OutputFormat::grafic)
-        logging::entry(logging::level::warning) << "WARNING: grafic output has no gas temperature file; delta_T and "
-                                                   "the mean T_b are not written (RAMSES sets the gas temperature "
-                                                   "itself)" << endl;
     }
     if (relativeModesMonofonicLegacy && streamingVelocityEnabled && !graficUseSPT &&
         outputFormat == io::OutputFormat::grafic) {
@@ -1067,6 +1112,13 @@ public:
     // This only makes sense if our output field so far is white noise
     assert(outputFields[0]->getTransferType() == particle::species::whitenoise);
     assert(outputFields.size()==1);
+
+    if ((streamingPatchMode != cosmology::StreamingPatchMode::None || streamingPatchDirectionSet) &&
+        !finiteTemperatureEnabled)
+      throw std::runtime_error("streaming_patch_sigma / streaming_patch_kms / streaming_patch_direction require "
+                               "the finite_temperature command");
+    if (streamingPatchDirectionSet && streamingPatchMode == cosmology::StreamingPatchMode::None)
+      throw std::runtime_error("streaming_patch_direction requires streaming_patch_sigma or streaming_patch_kms");
 
     if (isocurvatureEnabled)
       prepareRelativeModeFields();
@@ -1082,6 +1134,22 @@ public:
       outputFields[0]->applyPowerSpectrumFor(particle::species::dm);
     } else {
       outputFields[0]->applyPowerSpectrumFor(particle::species::all);
+    }
+
+    // Apply the anisotropic total-matter streaming multiplier R_m(k, mu) = delta_m^FT(k, mu) / delta_m^FT(k, 0)
+    // and build the separate first-order total-matter velocity correction [R_{theta_m}(k, mu) - R_m(k, mu)] * delta_m
+    // AFTER genetic modifications/constraints have acted on the linear white-noise field.
+    if (finiteTemperatureEnabled) {
+      auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+      if (camb && camb->hasCoherentStreaming()) {
+        matterVelocityCorrectionField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+        T velScaleRatio = T(1);
+        if (cosmology.lptOrder >= 2) {
+          const auto lptGrowth = cosmology::computeLPTGrowth(cosmology);
+          velScaleRatio = lptGrowth.vfac1 / cosmology::zeldovichVelocityToOffsetRatio(cosmology);
+        }
+        camb->applyMatterStreamingToField(*outputFields[0], *matterVelocityCorrectionField, velScaleRatio);
+      }
     }
 
     // Check everything has worked as expected (e.g. no accidental pointer copying)
@@ -1321,6 +1389,19 @@ public:
           field, cosmology, epsNorm, pSharedHigherOrderLPT);
     }
 
+    if (matterVelocityCorrectionField) {
+      if (!matterVelocityCorrectionGenerator) {
+        const bool wasCombined = multiLevelContext.getLevelsAreCombined();
+        matterVelocityCorrectionGenerator = std::make_shared<
+          particle::MultiLevelParticleGenerator<GridDataType, particle::ZeldovichParticleGenerator<GridDataType>>>(
+          *matterVelocityCorrectionField, cosmology, epsNorm);
+        multiLevelContext.setLevelsAreCombined(wasCombined);
+      }
+      pParticleGenerator[species] = std::make_shared<
+        particle::VelocityCorrectionMultiLevelParticleGenerator<GridDataType>>(
+        pParticleGenerator[species], matterVelocityCorrectionGenerator);
+    }
+
     Coordinate<GridDataType> posOffset;
 
     if (this->centerOnTargetRegion) {
@@ -1443,12 +1524,14 @@ public:
       return pParticleGenerator;
     using WrapperType = particle::RelativeModeMultiLevelParticleGenerator<GridDataType>;
     const T fBaryon = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+    const Coordinate<T> bulkVelInternal = coherentStreamingVelocityKms * T(1.0 / std::sqrt(cosmology.scalefactor));
     auto generators = pParticleGenerator;
     generators[particle::dm] = std::make_shared<WrapperType>(pParticleGenerator[particle::dm], relativeDensity,
-                                                             relativeVelocityGenerator, fBaryon, false);
+                                                             relativeVelocityGenerator, fBaryon, false,
+                                                             nullptr, bulkVelInternal);
     generators[particle::baryon] = std::make_shared<WrapperType>(pParticleGenerator[particle::baryon], relativeDensity,
                                                                  relativeVelocityGenerator, fBaryon, true,
-                                                                 gasTemperature);
+                                                                 gasTemperature, bulkVelInternal);
     return generators;
   }
 
@@ -1706,7 +1789,8 @@ public:
                      io::grafic::RelativeModeGasOptions<GridDataType>{graficUseSPT, relativeModesMonofonicLegacy,
                                                                       relativeDensityConstant},
                      pvarValue, centre,
-                     subsample, supersample, zoomParticleArray, outputFields);
+                     subsample, supersample, zoomParticleArray, outputFields,
+                     gasTemperature, coherentStreamingVelocityKms);
         break;
       default:
         throw std::runtime_error("Unknown output format");
@@ -2024,7 +2108,9 @@ protected:
   //! while outputFields[0] is still uncombined white noise (in done(), after applyModifications() and before write()).
   void cacheCovectorValuesBeforeWrite() {
     cachedPostDoneCovectors.clear();
-    if (cosmology.lptOrder <= 1 || multiLevelContext.getNumLevels() == 0) {
+    const bool streamingActive =
+      finiteTemperatureEnabled && streamingPatchMode != cosmology::StreamingPatchMode::None;
+    if ((cosmology.lptOrder <= 1 && !streamingActive) || multiLevelContext.getNumLevels() == 0) {
       return;
     }
 
@@ -2162,6 +2248,18 @@ public:
     initialiseRandomComponentIfUninitialised();
 
     if (cosmology.lptOrder <= 1) {
+      if (doneHasCompleted && !cachedPostDoneCovectors.empty()) {
+        const std::string cname = canonicalModificationName(name);
+        const bool isQuad = (cname == "variance");
+        std::vector<size_t> flagged;
+        if (!isQuad && multiLevelContext.getNumLevels() > 0)
+          multiLevelContext.getGridForLevel(multiLevelContext.getNumLevels() - 1).getFlaggedCells(flagged);
+        T cachedVal = T(0);
+        if (lookupCachedCovector(cname, flagged, isQuad ? this->variance_filterscale : T(-1), isQuad, cachedVal)) {
+          logging::entry() << name << ": calculated value = " << cachedVal << endl;
+          return;
+        }
+      }
       GridDataType val = modificationManager.calculateCurrentValueByName(name, this->variance_filterscale);
       logging::entry() << name << ": calculated value = " << val << endl;
       return;
@@ -2358,7 +2456,8 @@ public:
     if (modificationManager.hasModifications())
       applyModifications();
 
-    if (cosmology.lptOrder >= 2) {
+    if (cosmology.lptOrder >= 2 ||
+        (finiteTemperatureEnabled && streamingPatchMode != cosmology::StreamingPatchMode::None)) {
       cacheCovectorValuesBeforeWrite();
     }
 

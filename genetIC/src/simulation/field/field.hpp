@@ -401,7 +401,11 @@ namespace fields {
       forEachFourierCellInt([&grid, this, &covariance, power]
                                     (T existingValue, int kx, int ky, int kz) {
 
-        auto spec = covariance.getFourierCoefficient(kx,ky,kz).real();
+        auto specComplex = covariance.getFourierCoefficient(kx,ky,kz);
+        if(power==1.0 && specComplex.imag()!=CoordinateType(0))
+          return existingValue*specComplex;
+
+        auto spec = specComplex.real();
 
         if(power!=1.0 && spec!=0.0)
           spec = pow(spec, power);

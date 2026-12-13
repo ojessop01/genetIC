@@ -16,6 +16,10 @@ Notation: delta_bc = delta_b - delta_c, v_bc = v_b - v_c, theta = div v, f_b = O
 import glob
 import os
 import sys
+import time
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import h5py
 import numpy as np
@@ -1409,23 +1413,229 @@ def test_rm17():
                "exit %s" % st)
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# rm18: finite-temperature + coherent streaming across multi-zoom gas layouts, particle formats, and 2LPT/3LPT
+# ----------------------------------------------------------------------------------------------------------------
+def test_rm18():
+    d = os.path.join(HERE, "rm18_finite_temp_twofluid")
+    fb18 = 0.04897 / 0.30964
+    fc18 = 1.0 - fb18
+    a18 = 0.01
+    kb_g, mp_g = 1.380649e-29, 1.6726219e-27
+
+    def load_hdf_sorted(fname):
+        res = {}
+        with h5py.File(os.path.join(d, fname), "r") as f:
+            for fam, pt in (("gas", "PartType0"), ("dm", "PartType1")):
+                if pt not in f or len(f[pt]["ParticleIDs"]) == 0:
+                    continue
+                g = f[pt]
+                s = np.argsort(g["ParticleIDs"][:])
+                res[fam] = {k: g[k][:][s].astype(np.float64) for k in g}
+        return res
+
+    # Read mean T_b and mu from one of rm18's finite-temperature tables
+    with open(os.path.join(d, "fmt_swift_finite_temperature.dat")) as fh:
+        hdr_ft = "".join(l for l in fh if l.startswith("#"))
+    Tb18 = float(hdr_ft.split("mean T_b = ")[1].split()[0])
+    mu18 = float(hdr_ft.split("mu = ")[1].split()[0])
+    u0_18 = 1.5 * Tb18 * kb_g / (mp_g * mu18)
+
+    # 1. 3-level nested multi-zoom + autopad (gas on finest level only)
+    mz_on = load_hdf_sorted("mz_finest_gas.hdf5")
+    mz_off = load_hdf_sorted("mz_finest_off.hdf5")
+    m_dm_off = mz_off["dm"]["Masses"]
+    finest_dm = np.isclose(m_dm_off, m_dm_off.min(), rtol=1e-4)
+    total_matter_dm = ~finest_dm
+    check("rm18 3-level nested zoom + autopad: finest gas and paired DM share streaming positions",
+          np.abs(mz_on["gas"]["Coordinates"] - mz_on["dm"]["Coordinates"][finest_dm]).max(), 0)
+    check_true("rm18 3-level nested zoom + autopad: streaming displaces both finest and coarse/autopad levels",
+               np.abs(mz_on["gas"]["Coordinates"] - mz_off["gas"]["Coordinates"]).max() > 1e-5 and
+               np.abs(mz_on["dm"]["Coordinates"][total_matter_dm] - mz_off["dm"]["Coordinates"][total_matter_dm]).max() > 1e-5)
+    # Verify multiple distinct total-matter DM mass classes (coarse, intermediate zoom, autopad) have unperturbed masses & zero bulk V_bc shift
+    n_classes = len(np.unique(np.round(np.log2(m_dm_off[total_matter_dm] / m_dm_off.min()), 2)))
+    m_tm0 = m_dm_off[total_matter_dm]
+    dv_tm_bulk = np.linalg.norm(((m_tm0[:, None] * (mz_on["dm"]["Velocities"][total_matter_dm] - mz_off["dm"]["Velocities"][total_matter_dm])).sum(axis=0) / m_tm0.sum())) * np.sqrt(a18)
+    check_true("rm18 3-level nested zoom + autopad: non-finest total-matter DM classes have unperturbed masses & zero bulk V_bc shift",
+               n_classes >= 2 and
+               np.array_equal(mz_on["dm"]["Masses"][total_matter_dm], mz_off["dm"]["Masses"][total_matter_dm]) and
+               dv_tm_bulk < 5e-3,
+               "%d coarse/intermediate/autopad mass classes, N=%d, |<dv_tm>_mass|*sqrt(a)=%.5f km/s" %
+               (n_classes, int(total_matter_dm.sum()), dv_tm_bulk))
+    m_g0 = mz_off["gas"]["Masses"]
+    p_box_on = (m_tm0[:, None] * mz_on["dm"]["Velocities"][total_matter_dm]).sum(axis=0) + \
+               (m_g0[:, None] * mz_on["gas"]["Velocities"] + m_dm_off[finest_dm, None] * mz_on["dm"]["Velocities"][finest_dm]).sum(axis=0)
+    p_box_off = (m_tm0[:, None] * mz_off["dm"]["Velocities"][total_matter_dm]).sum(axis=0) + \
+                (m_g0[:, None] * mz_off["gas"]["Velocities"] + m_dm_off[finest_dm, None] * mz_off["dm"]["Velocities"][finest_dm]).sum(axis=0)
+    M_box0 = m_dm_off.sum() + m_g0.sum()
+    check("rm18 3-level nested zoom: whole-box volume-weighted CoM velocity conserved under streaming",
+          np.linalg.norm((p_box_on - p_box_off) / M_box0) * np.sqrt(a18), 2e-3, "km/s")
+    v_com_fine = fb18 * mz_on["gas"]["Velocities"] + fc18 * mz_on["dm"]["Velocities"][finest_dm]
+    v_com_fine_off = fb18 * mz_off["gas"]["Velocities"] + fc18 * mz_off["dm"]["Velocities"][finest_dm]
+    check("rm18 3-level nested zoom: deepest-level pair CoM velocity has no bulk V_bc offset (sub-patch phase shift only)",
+          np.linalg.norm((v_com_fine - v_com_fine_off).mean(axis=0)) * np.sqrt(a18), 0.20, "km/s")
+
+    # 2. 3-level nested multi-zoom with baryons_all_levels + supersample_gas 2
+    all_on = load_hdf_sorted("mz_alllevels_ssgas.hdf5")
+    all_off = load_hdf_sorted("mz_alllevels_ssgas_off.hdf5")
+    tot_m_on = all_on["gas"]["Masses"].sum() + all_on["dm"]["Masses"].sum()
+    tot_m_off = all_off["gas"]["Masses"].sum() + all_off["dm"]["Masses"].sum()
+    check("rm18 3-level baryons_all_levels + supersample_gas 2: total box mass conserved",
+          abs(tot_m_on / tot_m_off - 1.0), 1e-6)
+    gas_classes = len(np.unique(np.round(np.log2(all_off["gas"]["Masses"] / all_off["gas"]["Masses"].min()), 2)))
+    check_true("rm18 3-level baryons_all_levels + supersample_gas 2: gas present on all 3 levels with positive masses & delta_T",
+               gas_classes == 3 and all_on["gas"]["Masses"].min() > 0 and all_on["dm"]["Masses"].min() > 0 and
+               all_on["gas"]["InternalEnergy"].std() / u0_18 > 1e-3,
+               "%d gas mass classes, N_gas=%d, u_std/u0=%.4f" %
+               (gas_classes, len(all_on["gas"]["Masses"]), all_on["gas"]["InternalEnergy"].std() / u0_18))
+    # Volume-weight by unperturbed Lagrangian cell mass so zoom particles do not over-weight the zoom sphere by 64x
+    w_vol = all_off["gas"]["Masses"]
+    u_box_mean = float(np.sum(w_vol * all_on["gas"]["InternalEnergy"]) / np.sum(w_vol))
+    check("rm18 3-level baryons_all_levels + supersample_gas 2: volume-weighted mean gas InternalEnergy matches T_b and mu",
+          abs(u_box_mean / u0_18 - 1.0), 1e-4)
+
+    # 3. All particle formats (swift, gadgethdf, gadget3, tipsy) with finite_temperature + 3D coherent streaming
+    sw_fmt = read_particles(os.path.join(d, "fmt_swift.hdf5"))
+    off_fmt = read_particles(os.path.join(d, "fmt_off.hdf5"))
+    gh_fmt = read_particles(os.path.join(d, "fmt_gadgethdf.hdf5"))
+    g3_fmt = read_particles(os.path.join(d, "fmt_gadget3.gadget3"))
+    tp_fmt = read_particles(os.path.join(d, "fmt_tipsy.tipsy"))
+
+    dbc_sw = (sw_fmt["gas"]["mass"] / off_fmt["gas"]["mass"] - 1.0) / fc18
+    vbc_sw = sw_fmt["gas"]["vel"] - sw_fmt["dm"]["vel"]
+    v3_expect = 6.0 * np.array([-1.0, 0.5, 2.0]) / np.linalg.norm([-1.0, 0.5, 2.0])
+    check("rm18 swift 3D 6 km/s streaming: mean (v_gas - v_dm)*sqrt(a) equals V_bc",
+          np.max(np.abs(vbc_sw.mean(axis=0) * np.sqrt(a18) - v3_expect)), 1e-4, "km/s")
+
+    with h5py.File(os.path.join(d, "fmt_swift.hdf5"), "r") as fs, \
+         h5py.File(os.path.join(d, "fmt_gadgethdf.hdf5"), "r") as fg:
+        u_sw = fs["PartType0"]["InternalEnergy"][:].astype(np.float64)
+        u_gh = fg["PartType0"]["InternalEnergy"][:].astype(np.float64)
+    dT_sw = u_sw / u0_18 - 1.0
+    check("rm18 gadgethdf == swift (delta_bc, v_bc + V_bc, InternalEnergy)",
+          max(rel_diff(gh_fmt["gas"]["mass"], sw_fmt["gas"]["mass"]),
+              rel_diff(gh_fmt["gas"]["vel"], sw_fmt["gas"]["vel"]),
+              rel_diff(u_gh, u_sw)), 1e-6)
+
+    # Note: gadget2/3 binary output in genetIC does not write a gas internal-energy block; check masses & velocities
+    dbc_g3 = (g3_fmt["gas"]["mass"] / off_fmt["gas"]["mass"] - 1.0) / fc18
+    vbc_g3 = g3_fmt["gas"]["vel"] - g3_fmt["dm"]["vel"]
+    s_g3 = np.sqrt((vbc_g3**2).sum() / (vbc_sw**2).sum())
+    check("rm18 gadget3 matches swift (delta_bc, v_bc + V_bc)",
+          max(rel_diff(dbc_g3, dbc_sw), rel_diff(vbc_g3 / s_g3, vbc_sw)), 1e-4)
+
+    with open(os.path.join(d, "fmt_tipsy.tipsy"), "rb") as fh:
+        fh.seek(8)
+        nb = np.fromfile(fh, dtype="<i4", count=6)
+        nsph = int(nb[2])
+        fh.seek(32)
+        gas_tp = np.fromfile(fh, dtype=np.dtype([("v", "<f4", 12)]), count=nsph)["v"]
+    T_tp = gas_tp[:, 8].astype(np.float64)
+    dbc_tp = (tp_fmt["gas"]["mass"] / tp_fmt["gas"]["mass"].mean() - 1.0) / fc18
+    vbc_tp = tp_fmt["gas"]["vel"] - tp_fmt["dm"]["vel"]
+    s_tp = np.sqrt((vbc_tp**2).sum() / (vbc_sw**2).sum())
+    check("rm18 tipsy mean gas temperature equals CAMB T_b", abs(T_tp.mean() / Tb18 - 1.0), 1e-3)
+    check("rm18 tipsy matches swift (delta_bc, v_bc + V_bc, delta_T)",
+          max(rel_diff(dbc_tp, dbc_sw - dbc_sw.mean()), rel_diff(vbc_tp / s_tp, vbc_sw),
+              rel_diff(T_tp / Tb18 - 1.0, dT_sw)), 2e-4)
+
+    # 4. Higher-order LPT (lpt_order 2 and 3) on zoom particles + 2LPT grafic PPT with finite_temperature & streaming
+    z1 = load_hdf_sorted("lpt1_zoom.hdf5")
+    z2 = load_hdf_sorted("lpt2_zoom.hdf5")
+    z3 = load_hdf_sorted("lpt3_zoom.hdf5")
+    z3_off = load_hdf_sorted("lpt3_zoom_off.hdf5")
+    fine_z3 = np.isclose(z3_off["dm"]["Masses"], z3_off["dm"]["Masses"].min(), rtol=1e-4)
+    check("rm18 lpt_order 3 zoom + streaming: gas and paired fine DM share identical 3LPT streaming positions",
+          np.abs(z3["gas"]["Coordinates"] - z3["dm"]["Coordinates"][fine_z3]).max(), 0)
+    check_true("rm18 lpt_order 3 zoom + streaming: 3LPT positions differ from non-streaming 3LPT run",
+               np.abs(z3["gas"]["Coordinates"] - z3_off["gas"]["Coordinates"]).max() > 1e-5)
+    for ord_n, zn in ((2, z2), (3, z3)):
+        check("rm18 lpt_order %d zoom + streaming: masses and gas temperatures equal 1LPT" % ord_n,
+              max(rel_diff(zn["gas"]["Masses"], z1["gas"]["Masses"]),
+                  rel_diff(zn["dm"]["Masses"], z1["dm"]["Masses"]),
+                  rel_diff(zn["gas"]["InternalEnergy"], z1["gas"]["InternalEnergy"])), 1e-6)
+        fine_z = np.isclose(z3_off["dm"]["Masses"], z3_off["dm"]["Masses"].min(), rtol=1e-4)
+        dv_n = zn["gas"]["Velocities"] - zn["dm"]["Velocities"][fine_z]
+        dv_1 = z1["gas"]["Velocities"] - z1["dm"]["Velocities"][fine_z]
+        check("rm18 lpt_order %d zoom + streaming: v_gas - v_cdm (with 3D bulk wind) equals 1LPT" % ord_n,
+              rel_diff(dv_n, dv_1), 1e-5)
+
+    import ppt_reference as pr
+    tb_1, _ = read_grafic_file(os.path.join(d, "lpt1_grafic_spt.grafic_32", "ic_tempb"))
+    tb_2s, _ = read_grafic_file(os.path.join(d, "lpt2_grafic_spt.grafic_32", "ic_tempb"))
+    tb_2p, _ = read_grafic_file(os.path.join(d, "lpt2_grafic_ppt.grafic_32", "ic_tempb"))
+    check("rm18 grafic lpt_order 2 PPT + streaming: ic_tempb identical to 1LPT/2LPT SPT",
+          max(np.max(np.abs(tb_2p - tb_1)), np.max(np.abs(tb_2s - tb_1))), 0)
+    pos1 = np.array([read_grafic_file(os.path.join(d, "lpt1_grafic_spt.grafic_32", "ic_posc" + ax))[0] for ax in "xyz"])
+    pos2 = np.array([read_grafic_file(os.path.join(d, "lpt2_grafic_spt.grafic_32", "ic_posc" + ax))[0] for ax in "xyz"])
+    g1s = read_grafic_level(os.path.join(d, "lpt1_grafic_spt.grafic_32"), dict(om=0.30964, ob=0.04897))
+    g2s = read_grafic_level(os.path.join(d, "lpt2_grafic_spt.grafic_32"), dict(om=0.30964, ob=0.04897))
+    g2p = read_grafic_level(os.path.join(d, "lpt2_grafic_ppt.grafic_32"), dict(om=0.30964, ob=0.04897))
+    dx_g = 1.0 / 32.0
+    vm1_g = fb18 * g1s["velb"] + fc18 * g1s["velc"]
+    vm2_g = fb18 * g2s["velb"] + fc18 * g2s["velc"]
+    # Extract 1LPT and 2LPT velocity factors from mu = 0 Fourier modes (-kx + 0.5 ky + 2 kz == 0), where delta_vm == 0
+    ix_g = np.fft.fftfreq(32, d=1.0 / 32.0)
+    IX_g, IY_g, IZ_g = np.meshgrid(ix_g, ix_g, ix_g, indexing="ij")
+    nyq_g = 16
+    IXA_g = np.where(np.abs(IX_g) == nyq_g, 0.0, IX_g)
+    IYA_g = np.where(np.abs(IY_g) == nyq_g, 0.0, IY_g)
+    IZA_g = np.where(np.abs(IZ_g) == nyq_g, 0.0, IZ_g)
+    mu0_g = ((IX_g**2 + IY_g**2 + IZ_g**2) > 0) & (np.abs(-IXA_g + 0.5 * IYA_g + 2.0 * IZA_g) < 1e-12)
+    F_vm1 = divergence_k(vm1_g, 1.0)[mu0_g]
+    F_p1 = divergence_k(pos1, 1.0)[mu0_g]
+    vfact1_zel = float(np.sum((F_vm1 * np.conj(F_p1)).real) / np.sum(np.abs(F_p1) ** 2))
+    delta_vm1_g = vm1_g - vfact1_zel * pos1
+    # In 2LPT, velScaleRatio = vfac1_2lpt / R_Zel, so delta_vm2_g = (vfact1_2lpt / vfact1_zel) * delta_vm1_g;
+    # solve linear least squares for (vfact1_2lpt, vfact2_2lpt) on mu = 0 modes where delta_vm2_g == 0:
+    F_vm2 = divergence_k(vm2_g, 1.0)[mu0_g]
+    F_psi2 = divergence_k(pos2 - pos1, 1.0)[mu0_g]
+    A_ls = np.column_stack([np.concatenate([F_p1.real, F_p1.imag]), np.concatenate([F_psi2.real, F_psi2.imag])])
+    b_ls = np.concatenate([F_vm2.real, F_vm2.imag])
+    vfact1_2lpt, _ = np.linalg.lstsq(A_ls, b_ls, rcond=None)[0]
+    delta_vm2_g = (vfact1_2lpt / vfact1_zel) * delta_vm1_g
+    phi1_g = pr.potential_from_delta(g2s["deltam"], dx_g)
+    phi2_g = pr.potential_from_displacement(pos2 - pos1, dx_g)
+    rho_g, vel_g, _ = pr.ppt(phi1_g, 1.0 + fc18 * g2s["deltabc"], dx_g, phi2_g)
+    check("rm18 grafic lpt_order 2 PPT + streaming: gas density & velocity (+ delta_vm + f_c(v_bc + V_bc)) match numpy 2LPT PPT",
+          max(rel_diff(g2p["deltab"], rho_g), rel_diff(g2p["velb"], vfact1_2lpt * vel_g + delta_vm2_g + fc18 * g2s["vbc"])), 1e-3)
+
+    # Diagnostic plot for rm18
+    fig, ax = plt.subplots(1, 2, figsize=(10, 4))
+    ax[0].scatter(dT_sw, T_tp / Tb18 - 1.0, s=4, alpha=0.5, label="tipsy vs swift")
+    ax[0].plot([dT_sw.min(), dT_sw.max()], [dT_sw.min(), dT_sw.max()], "k--", lw=0.8)
+    ax[0].set_xlabel(r"SWIFT $\delta_T$")
+    ax[0].set_ylabel(r"Tipsy $T/\bar{T}_b - 1$")
+    ax[0].legend(fontsize=8)
+    ax[1].hist(tb_2p.ravel(), bins=40, histtype="step", label="2LPT grafic ic_tempb")
+    ax[1].set_xlabel(r"$\delta_T$")
+    ax[1].legend(fontsize=8)
+    fig.suptitle("rm18: finite-temperature + coherent streaming across formats, zooms & 2LPT/3LPT")
+    fig.tight_layout()
+    fig.savefig(os.path.join(d, "diagnostic.png"), dpi=110)
+
+
 
 TESTS = dict(rm01=test_rm01, rm02=test_rm02, rm03=test_rm03, rm04=test_rm04, rm05=test_rm05, rm06=test_rm06,
              rm07=test_rm07, rm08=test_rm08, rm09=test_rm09, rm10=test_rm10, rm11=test_rm11, rm12=test_rm12,
-             rm13=test_rm13, rm14=test_rm14, rm15=test_rm15, rm16=test_rm16, rm17=test_rm17)
+             rm13=test_rm13, rm14=test_rm14, rm15=test_rm15, rm16=test_rm16, rm17=test_rm17, rm18=test_rm18)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--write-rm14-reference"]:
         write_rm14_reference()
         sys.exit(0)
     selected = sys.argv[1:] or list(TESTS)
+    t_total = time.perf_counter()
     for name in selected:
         print("\n=== %s ===" % name)
+        t_sec = time.perf_counter()
         try:
             TESTS[name]()
         except Exception as e:  # report and carry on with the other tests
             RESULTS.append((name + " (crashed)", False))
             print("[FAIL] %s crashed: %r" % (name, e))
+        print("[TIMING] %s: %.2f s" % (name, time.perf_counter() - t_sec), flush=True)
+    print("[TIMING] total: %.2f s" % (time.perf_counter() - t_total), flush=True)
     n_fail = sum(1 for _, ok in RESULTS if not ok)
     print("\n%d checks, %d failed" % (len(RESULTS), n_fail))
     print("ALL RELATIVE-MODE CHECKS PASSED" if n_fail == 0 else "SOME CHECKS FAILED")
