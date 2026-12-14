@@ -1,0 +1,19 @@
+# ft04_errors (error_not_camb_input): must fail: a monofonIC table is not a genetIC CAMB input
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed 20261209
+camb    ../camb_ft_z0.dat
+camb_relative ../camb_ft_z99.dat 99
+finite_temperature ../reference_monofonic_class_z99.txt
+
+outdir  ./
+outname error_not_camb_input
+outformat swift
+
+base_grid 1.0 64
+done

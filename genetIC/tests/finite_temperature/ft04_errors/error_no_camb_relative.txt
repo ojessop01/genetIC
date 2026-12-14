@@ -1,0 +1,18 @@
+# ft04_errors (error_no_camb_relative): must fail: finite_temperature without camb_relative
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed 20261209
+camb    ../camb_ft_z0.dat
+finite_temperature ../ft_camb_z99.txt
+
+outdir  ./
+outname error_no_camb_relative
+outformat swift
+
+base_grid 1.0 64
+done

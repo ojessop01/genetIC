@@ -4,6 +4,8 @@
 #include "src/simulation/modifications/linearmodification.hpp"
 #include "src/simulation/modifications/quadraticmodification.hpp"
 #include "src/tools/logging.hpp"
+#include <algorithm>
+#include <cctype>
 #include <string>
 
 //! Deals with the creation of genetically modified fields
@@ -13,12 +15,27 @@ namespace modifications {
   template<typename DataType, typename T=tools::datatypes::strip_complex<DataType>>
   class ModificationManager {
 
+  public:
+    struct AppliedVelocityTarget {
+      int direction;
+      T target;
+      std::vector<size_t> flaggedCells;
+    };
+
+    struct AppliedLinearModification {
+      std::string canonicalName;
+      std::shared_ptr<LinearModification<DataType, T>> modification;
+    };
+
   protected:
     std::shared_ptr<fields::OutputField<DataType>> outputField;      //!< The field on which modifications are being made
     const multilevelgrid::MultiLevelGrid<DataType> &multiLevelContext;          //!< Grid context in which modifications take place
     const cosmology::CosmologicalParameters<T> &cosmology;                          //!< Cosmology context in which modifications take place
     std::vector<std::shared_ptr<LinearModification<DataType, T>>> linearModificationList;  //!< Modifications to be applied
+    std::vector<std::string> linearModificationNames; //!< Canonical lowercase names parallel to linearModificationList
     std::vector<std::shared_ptr<QuadraticModification<DataType, T>>> quadraticModificationList; //!< List of quadratic modifications to be applied
+    std::vector<AppliedVelocityTarget> appliedVelocityTargets; //!< Velocity targets applied so far (for optional LPT bulk-velocity correction)
+    std::vector<AppliedLinearModification> appliedLinearModifications; //!< All linear modifications applied so far (for post-done covector caching)
 
   public:
     //! \brief Constructor which accepts a multi-level context, cosmological parameters, and the fields to modify
@@ -72,7 +89,11 @@ namespace modifications {
       modification->setTarget(target);
 
       if (modification->getOrder() == 1) {
+        std::string canonical = name_;
+        std::transform(canonical.begin(), canonical.end(), canonical.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         linearModificationList.push_back(std::dynamic_pointer_cast<LinearModification<DataType, T>>(modification));
+        linearModificationNames.push_back(canonical);
       } else if (modification->getOrder() == 2) {
         quadraticModificationList.push_back(
           std::dynamic_pointer_cast<QuadraticModification<DataType, T>>(modification));
@@ -101,6 +122,37 @@ namespace modifications {
       for (size_t i = 0; i < linearModificationList.size(); i++) {
         modificationCovectors.push_back(linearModificationList[i]->getCovector(outputField->getTransferType()));
         linearTargetValues.push_back(linearModificationList[i]->getTarget());
+
+        const std::string &cname = linearModificationNames[i];
+        bool linUpdated = false;
+        for (auto &existingLin : appliedLinearModifications) {
+          if (existingLin.canonicalName == cname &&
+              existingLin.modification->getFlaggedCellsFinestGrid() ==
+                linearModificationList[i]->getFlaggedCellsFinestGrid()) {
+            existingLin.modification = linearModificationList[i];
+            linUpdated = true;
+            break;
+          }
+        }
+        if (!linUpdated) {
+          appliedLinearModifications.push_back({cname, linearModificationList[i]});
+        }
+
+        if (auto vm = std::dynamic_pointer_cast<VelocityModification<DataType, T>>(linearModificationList[i])) {
+          bool updated = false;
+          for (auto &existing : appliedVelocityTargets) {
+            if (existing.direction == vm->getDirection()) {
+              existing.target = vm->getTarget();
+              existing.flaggedCells = vm->getFlaggedCellsFinestGrid();
+              updated = true;
+              break;
+            }
+          }
+          if (!updated) {
+            appliedVelocityTargets.push_back(
+              {vm->getDirection(), vm->getTarget(), vm->getFlaggedCellsFinestGrid()});
+          }
+        }
       }
 
       // Apply all linear modifications
@@ -129,7 +181,22 @@ namespace modifications {
     void clearModifications() {
       logging::entry() << "Clearing modification list" << std::endl;
       linearModificationList.clear();
+      linearModificationNames.clear();
       quadraticModificationList.clear();
+    }
+
+    const std::vector<AppliedVelocityTarget> &getAppliedVelocityTargets() const {
+      return appliedVelocityTargets;
+    }
+
+    const std::vector<AppliedLinearModification> &getAppliedLinearModifications() const {
+      return appliedLinearModifications;
+    }
+
+    void flipAppliedVelocityTargets() {
+      for (auto &vt : appliedVelocityTargets) {
+        vt.target = -vt.target;
+      }
     }
 
 

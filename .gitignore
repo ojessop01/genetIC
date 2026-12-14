@@ -1,12 +1,17 @@
 genetIC/src/*.o
 genetIC/src/tools/progress/*.o
 genetIC/src/tools/*.o
+*.o
 
 
 genetIC/IC
 genetIC/IC.dSYM
+genetIC/genetIC
+genetIC/genetIC_mapper
 
 genetIC/doxygen/
 
 cmake-build-debug/
 .idea/
+__pycache__/
+*.pyc

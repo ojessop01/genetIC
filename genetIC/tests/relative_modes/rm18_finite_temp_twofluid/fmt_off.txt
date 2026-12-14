@@ -1,0 +1,15 @@
+# rm18_finite_temp_twofluid (fmt_off)
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed 20261212
+camb    ../../finite_temperature/camb_ft_z0.dat
+outdir ./
+outname fmt_off
+outformat swift
+base_grid 1.0 16
+done

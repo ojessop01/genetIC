@@ -60,6 +60,15 @@ void setup_parser(tools::ClassDispatch<ICType, void> &dispatch) {
     // US variant:
     dispatch.add_class_route("center_output", &ICType::setCenteringOnRegion);
 
+    dispatch.add_class_route("isocurvature", &ICType::setIsocurvature);
+    dispatch.add_class_route("streaming_velocity", &ICType::setStreamingVelocity);
+    dispatch.add_class_route("camb_relative", &ICType::setRelativeModeCamb);
+    dispatch.add_class_route("finite_temperature", &ICType::setFiniteTemperature);
+    dispatch.add_class_route("streaming_patch_sigma", &ICType::setStreamingPatchSigma);
+    dispatch.add_class_route("streaming_patch_kms", &ICType::setStreamingPatchKms);
+    dispatch.add_class_route("streaming_patch_direction", &ICType::setStreamingPatchDirection);
+    dispatch.add_class_route("grafic_use_spt", &ICType::setGraficUseSPT);
+    dispatch.add_class_route("relative_modes_monofonic_legacy", &ICType::setRelativeModesMonofonicLegacy);
     // Gadget options
     dispatch.add_class_route("gadget_particle_type", &ICType::setGadgetParticleType);
     dispatch.add_class_route("gadget_flagged_particle_type", &ICType::setFlaggedGadgetParticleType);
@@ -156,6 +165,12 @@ void setup_parser(tools::ClassDispatch<ICType, void> &dispatch) {
     // Set an overall velocity offset for the entire box (useful for testing AMR sensitivity to flows)
     dispatch.add_class_route("velocity_offset", &ICType::setOffset);
 
+    // Lagrangian perturbation theory options
+    dispatch.add_class_route("lpt_order", &ICType::setLPTOrder);
+    dispatch.add_class_route("lpt_dealias", &ICType::setLPTDealias);
+    dispatch.add_class_route("lpt_3lpt_term", &ICType::setLPT3Term);
+    dispatch.add_class_route("lpt_fix_velocity", &ICType::setLPTFixVelocity);
+
 }
 
 template<typename T>
@@ -175,6 +190,17 @@ void runInterpreter(T& target, const std::string &fname, std::ofstream *outf = n
 
   if (!inf.is_open())
     throw std::runtime_error("Cannot open IC paramfile "+fname);
+
+  std::vector<std::string> paramLines;
+  {
+    std::string ln;
+    while (std::getline(inf, ln)) {
+      paramLines.push_back(ln);
+    }
+    inf.clear();
+    inf.seekg(0);
+  }
+  target.setParameterFileLines(paramLines);
 
   tools::ChangeCwdWhileInScope temporaryCwd(tools::getDirectoryName(fname));
 

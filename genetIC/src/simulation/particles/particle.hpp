@@ -18,6 +18,7 @@ namespace particle {
     Coordinate<T> vel; //!< Velcoity in comoving co-ordinates
     T mass; //!< Mass of the particle
     T soft; //!< Cell softening scale of this particle
+    T thermalFactor = T(1); //!< Gas temperature in units of the mean, 1 + delta_T (finite_temperature); 1 otherwise
 
     //! Constructor which initialises everything to 0
     Particle(int) : pos(T(0)), vel(T(0)), mass(0), soft(0) {

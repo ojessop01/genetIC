@@ -83,6 +83,15 @@ namespace io {
         p.metals = 0.0;
         p.rho = 0.0;
       }
+
+      //! \brief Per-particle gas temperature (finite_temperature: T_b (1 + delta_T)); nothing for dark matter
+      template<typename T, typename F>
+      void setThermalFactor(gas &p, F thermalFactor, const cosmology::CosmologicalParameters<T> &cosmo) {
+        p.temp = cosmology::getTemperature(cosmo) * thermalFactor;
+      }
+
+      template<typename T, typename F>
+      void setThermalFactor(dark & /*p*/, F /*thermalFactor*/, const cosmology::CosmologicalParameters<T> & /*cosmo*/) {}
     }
 
 
@@ -129,6 +138,7 @@ namespace io {
           p[i].vy = thisParticle.vel.y * vel_factor;
           p[i].vz = thisParticle.vel.z * vel_factor;
           p[i].mass = thisParticle.mass * mass_factor;
+          TipsyParticle::setThermalFactor(p[i], thisParticle.thermalFactor, cosmology);
 
 #ifdef _OPENMP
           if (thisParticle.mass == min_mass && omp_get_thread_num() == 0)
@@ -178,6 +188,7 @@ namespace io {
           p.vy = thisParticle.vel.y * vel_factor;
           p.vz = thisParticle.vel.z * vel_factor;
           p.mass = thisParticle.mass * mass_factor;
+          TipsyParticle::setThermalFactor(p, thisParticle.thermalFactor, cosmology);
 
           writer.write<ParticleType>(p);
 

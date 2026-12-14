@@ -1,0 +1,18 @@
+# rm17 (p_o1_off): relative modes off at lpt_order 1, gas + DM on one level (gadgethdf)
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+ns      0.966
+hubble  0.6732
+zin     100
+random_seed 20261111
+camb    ../camb_rel_z0.dat
+lpt_order 1
+
+outdir  ./
+outname p_o1_off
+outformat gadgethdf
+
+base_grid 20.0 32
+done

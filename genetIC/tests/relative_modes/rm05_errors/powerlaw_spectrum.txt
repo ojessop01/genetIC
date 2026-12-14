@@ -1,0 +1,21 @@
+# rm05: relative modes need a CAMB spectrum, not a power law
+Om      0.3158
+Ol      0.6842
+Ob      0.0494
+s8      0.8102
+ns      0.966
+hubble  0.6732
+zin     100
+random_seed 20261111
+powerlaw_amplitude 1.0
+
+streaming_velocity on
+
+outdir  ./
+outname err5
+outformat grafic
+# linear-gas checks (PPT gas is tested in rm15)
+grafic_use_spt on
+
+base_grid 20.0 32
+done

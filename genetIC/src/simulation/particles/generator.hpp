@@ -31,6 +31,12 @@ namespace particle {
     //! Gets the mass of the grid for this evaluator
     virtual T getMass() const = 0;
 
+    //! Gets the mass of the particle at index id. Defaults to the uniform grid mass; overridden when particle masses
+    //! vary within a grid (e.g. baryon-CDM relative density perturbations).
+    virtual T getMassForParticle(size_t /*id*/) const {
+      return getMass();
+    }
+
     //! Gets the cell softening scale of the grid for this evaluator
     virtual T getEps() const = 0;
 

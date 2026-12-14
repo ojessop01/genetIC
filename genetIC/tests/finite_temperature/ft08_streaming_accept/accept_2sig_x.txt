@@ -1,0 +1,23 @@
+# ft08_streaming_accept (accept_2sig_x): 64^3, 1 Mpc/h, z = 99, 2-sigma streaming along +x (fixed power, 3LPT, matching monofonIC com3_64_v2sig)
+Om      0.30964
+Ol      0.69036
+Ob      0.04897
+s8      0.8217585
+ns      0.9665
+hubble  0.6766
+zin     99
+random_seed_real_space 12345
+fix_power
+lpt_order 3
+camb    ../camb_ft_z0.dat
+camb_relative ../camb_ft_z99.dat 99
+finite_temperature ../ft_camb_z99.txt
+streaming_patch_sigma 2.0
+streaming_patch_direction 1.0 0.0 0.0
+
+outdir  ./
+outname accept_2sig_x
+outformat swift
+
+base_grid 1.0 64
+done

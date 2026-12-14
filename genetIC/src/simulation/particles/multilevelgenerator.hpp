@@ -99,7 +99,8 @@ namespace particle {
 
       logging::entry() << "Combining information from different levels..." << endl;
 
-      auto filters = generator.overdensityField.getFilters();
+      // Use the combination filters even if another field has already been combined on this context
+      auto filters = generator.overdensityField.getCombinationFilters();
 
       for (size_t level = 1; level < nlevels; ++level) {
 
@@ -138,6 +139,21 @@ namespace particle {
                                                                       grid, generator.cosmoParams, epsNorm);
   };
 
+  template<typename GridDataType, typename T = tools::datatypes::strip_complex<GridDataType>>
+  class LPTParticleGenerator;
+
+  template<typename GridDataType, typename T = tools::datatypes::strip_complex<GridDataType>>
+  struct PrecomputedHigherOrderLPT;
+
+  template<typename GridDataType, typename T>
+  void initialiseParticleGeneratorBasedOnTemplate(
+    MultiLevelParticleGenerator<GridDataType, LPTParticleGenerator<GridDataType>, T> &generator);
+
+  template<typename GridDataType, typename T>
+  std::shared_ptr<particle::ParticleEvaluator<GridDataType>> makeParticleEvaluatorBasedOnTemplate(
+    MultiLevelParticleGenerator<GridDataType, LPTParticleGenerator<GridDataType>, T> &generator,
+    const grids::Grid<T> &grid, T epsNorm = 0.01075);
+
 
   /*! \class MultiLevelParticleGenerator
       \brief Main class object used to handle generator for a multi-level system
@@ -152,6 +168,7 @@ namespace particle {
     const cosmology::CosmologicalParameters<T> &cosmoParams; //!< Cosmological parameters
     std::vector<std::shared_ptr<fields::MultiLevelField<GridDataType>>> outputFields; //!< Fields used to define position and velocity offsets (not overdensities!)
     T epsNorm; //!< Cell softening scale pre-factor
+    std::shared_ptr<PrecomputedHigherOrderLPT<GridDataType, T>> pPrecomputedHigherOrder; //!< Optional shared total-matter 2LPT/3LPT fields (for baryon_tf_on)
 
     //! Initialise the relevant particle generator, and gather the output fields used to define position/velocity offsets
     void initialise() {
@@ -210,10 +227,12 @@ namespace particle {
         \param epsNorm_ - pre-factor for cell softening scale
     */
     MultiLevelParticleGenerator(fields::OutputField<GridDataType> &field,
-                                const cosmology::CosmologicalParameters<T> &params, T epsNorm_ = 0.01075) :
+                                const cosmology::CosmologicalParameters<T> &params, T epsNorm_ = 0.01075,
+                                std::shared_ptr<PrecomputedHigherOrderLPT<GridDataType, T>> precomputedHigherOrder = nullptr) :
       overdensityField(field),
       context(field.getContext()),
-      cosmoParams(params) {
+      cosmoParams(params),
+      pPrecomputedHigherOrder(std::move(precomputedHigherOrder)) {
       initialise();
       epsNorm = epsNorm_;
     }

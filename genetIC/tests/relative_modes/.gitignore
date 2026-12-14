@@ -1,0 +1,13 @@
+# outputs written by run_relative_mode_tests.sh
+*.log
+*.status
+*.grafic_*
+*.hdf5
+IC_output.params
+diagnostic.png
+*.gadget3
+*.tipsy
+*.tipsy.*
+tipsy.param
+photogenic.txt
+__pycache__/
