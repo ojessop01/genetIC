@@ -401,15 +401,19 @@ namespace io {
               meanDelta += delta[j];
             }
         meanDelta /= double(N);
+        // grid-mean displacement, in parallel: each evaluation can be expensive (supersampled levels, streaming
+        // velocity correction)
+        double meanDispX = 0, meanDispY = 0, meanDispZ = 0;
+#pragma omp parallel for reduction(+ : meanDispX, meanDispY, meanDispZ)
         for (int x = 0; x < n; ++x)
           for (int y = 0; y < n; ++y)
             for (int z = 0; z < n; ++z) {
               auto p = dm.getParticleNoOffset(targetGrid.getIndexFromCoordinateNoWrap(x, y, z)).pos;
-              meanDisp[0] += p.x;
-              meanDisp[1] += p.y;
-              meanDisp[2] += p.z;
+              meanDispX += p.x;
+              meanDispY += p.y;
+              meanDispZ += p.z;
             }
-        for (auto &m : meanDisp) m /= double(N);
+        meanDisp = {meanDispX / double(N), meanDispY / double(N), meanDispZ / double(N)};
         const bool periodic = std::abs(targetGrid.cellSize * targetGrid.size - targetGrid.periodicDomainSize) <
                               1e-6 * targetGrid.periodicDomainSize;
         std::array<std::vector<double>, 3> dispVel;
