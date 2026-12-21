@@ -166,6 +166,13 @@ def compare_grafic(reference_path, test_path):
         assert (f1['iord']==f2['iord']).all()
         npt.assert_almost_equal(f1['deltab'],f2['deltab'],decimal=infer_compare_decimal(f1))
 
+        # Files which are present only with baryon-CDM relative modes, and are not read by pynbody
+        for name in "ic_velbx", "ic_velby", "ic_velbz", "ic_deltac", "ic_massc":
+            assert os.path.exists(os.path.join(fname1, name)) == os.path.exists(os.path.join(fname2, name))
+            if os.path.exists(os.path.join(fname2, name)):
+                npt.assert_almost_equal(np.fromfile(os.path.join(fname1, name), dtype=np.float32),
+                                        np.fromfile(os.path.join(fname2, name), dtype=np.float32), decimal=4)
+
 def check_comparison_is_possible(dirname):
     # A valid test must have either a tipsy/gadget output and its reference output or numpy grids and their references.
 
