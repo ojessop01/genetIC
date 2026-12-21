@@ -31,6 +31,11 @@ namespace particle {
     //! Gets the mass of the grid for this evaluator
     virtual T getMass() const = 0;
 
+    //! Gets the mass of a specific particle. This is the grid mass, unless masses vary within the grid.
+    virtual T getMassForParticle(size_t /*id*/) const {
+      return getMass();
+    }
+
     //! Gets the cell softening scale of the grid for this evaluator
     virtual T getEps() const = 0;
 

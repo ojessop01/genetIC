@@ -50,6 +50,10 @@ namespace particle {
       return underlying->getMass();
     }
 
+    GridDataType getMassForParticle(size_t id) const override {
+      return underlying->getMassForParticle(id);
+    }
+
     GridDataType getEps() const override {
       return underlying->getEps();
     }
