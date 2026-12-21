@@ -55,6 +55,9 @@ namespace io {
       T velFactor; //!< Multiplicative factor from internal velocity units to GRAFIC output velocities.
       size_t iordOffset; //!< Offset for converting grid indices on each level into global grid cell indices. Accumulates as levels are sequentially processed.
 
+      std::shared_ptr<fields::OutputField<DataType>> relativeDensity; //!< Baryon-CDM relative density, or nullptr
+      std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity; //!< Generates particles with the baryon-CDM relative velocity, or nullptr
+
     public:
       /*! \brief Constructor
 
@@ -68,6 +71,8 @@ namespace io {
           \param supersample - factor to supersample dark matter by.
           \param input_mask - masks used on each level.
           \param outFields - vector of output overdensity fields (needed for baryon output).
+          \param relativeDensity - baryon-CDM relative density field delta_bc, or nullptr
+          \param relativeVelocity - generator of particles with the baryon-CDM relative velocity v_bc, or nullptr
       */
       GraficOutput(const std::string &fname,
                    multilevelgrid::MultiLevelGrid<DataType> &levelContext,
@@ -78,10 +83,14 @@ namespace io {
                    size_t subsample,
                    size_t supersample,
                    std::vector<std::vector<size_t>> &input_mask,
-                   std::vector<std::shared_ptr<fields::OutputField<DataType>>> outFields) :
+                   std::vector<std::shared_ptr<fields::OutputField<DataType>>> outFields,
+                   std::shared_ptr<fields::OutputField<DataType>> relativeDensity = nullptr,
+                   std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr) :
         outputFilename(fname),
         cosmology(cosmology),
-        pvarValue(pvarValue) {
+        pvarValue(pvarValue),
+        relativeDensity(relativeDensity),
+        relativeVelocity(relativeVelocity) {
 
         this->generators = particleGenerators;
         this->outputFields = outFields;
@@ -141,6 +150,19 @@ namespace io {
                                              sizeof(float) * targetGrid.size2,
                                              sizeof(size_t) * targetGrid.size2};
 
+        // With the baryon-CDM relative modes, the species have different densities and velocities, so write both.
+        // ic_massc is the CDM mass in units of the mean total mass per cell.
+        std::shared_ptr<fields::EvaluatorBase<DataType, T>> relativeDensityEvaluator;
+        std::shared_ptr<particle::ParticleEvaluator<DataType>> relativeVelocityEvaluator;
+        const float fBaryon = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+        if (relativeDensity != nullptr) {
+          relativeDensityEvaluator = fields::makeEvaluator(*relativeDensity, targetGrid);
+          if (relativeVelocity != nullptr)
+            relativeVelocityEvaluator = relativeVelocity->makeParticleEvaluatorForGrid(targetGrid);
+          for (auto name : {"ic_velbx", "ic_velby", "ic_velbz", "ic_deltac", "ic_massc"})
+            filenames.push_back(name);
+        }
+
         std::vector<tools::MemMapFileWriter> files;
 
 
@@ -168,6 +190,10 @@ namespace io {
 
           tools::MemMapRegion<size_t> idMap = files[9].getMemMapFortran<size_t>(targetGrid.size2);
 
+          std::vector<tools::MemMapRegion<float>> relativeModeMaps;
+          for (size_t m = 10; m < files.size(); ++m)
+            relativeModeMaps.push_back(files[m].getMemMapFortran<float>(targetGrid.size2));
+
 #pragma omp parallel for
           for (size_t i_y = 0; i_y < targetGrid.size; ++i_y) {
             for (size_t i_x = 0; i_x < targetGrid.size; ++i_x) {
@@ -186,6 +212,22 @@ namespace io {
               float pvar = pvarValue * mask;
               size_t file_index = i_y * targetGrid.size + i_x;
 
+              if (relativeDensityEvaluator != nullptr) {
+                const float deltaBC = tools::datatypes::real_part_if_complex((*relativeDensityEvaluator)[i]);
+                Coordinate<float> velBC;
+                if (relativeVelocityEvaluator != nullptr)
+                  velBC = Coordinate<float>(relativeVelocityEvaluator->getParticleNoOffset(i).vel * velFactor);
+
+                Coordinate<float> velBaryon = velScaled + velBC * (1 - fBaryon);
+                velScaled -= velBC * fBaryon;
+
+                relativeModeMaps[0][file_index] = velBaryon.x;
+                relativeModeMaps[1][file_index] = velBaryon.y;
+                relativeModeMaps[2][file_index] = velBaryon.z;
+                relativeModeMaps[3][file_index] = deltab - fBaryon * deltaBC;
+                relativeModeMaps[4][file_index] = (1 - fBaryon) * (1 - fBaryon * deltaBC);
+                deltab += (1 - fBaryon) * deltaBC;
+              }
 
               varMaps[0][file_index] = velScaled.x;
               varMaps[1][file_index] = velScaled.y;
@@ -252,6 +294,8 @@ namespace io {
     \param supersample - supersample factor specified in paramter file
     \param input_mask - Grafic mask being used
     \param outputFields - Vector of references to underlying overdensity fields
+    \param relativeDensity - baryon-CDM relative density field, or nullptr
+    \param relativeVelocity - generator of particles with the baryon-CDM relative velocity, or nullptr
     */
     template<typename DataType, typename T=tools::datatypes::strip_complex<DataType>>
     void save(const std::string &filename,
@@ -260,9 +304,12 @@ namespace io {
               const cosmology::CosmologicalParameters<T> &cosmology,
               const T pvarValue, Coordinate<T> center, size_t subsample, size_t supersample,
               std::vector<std::vector<size_t>> &input_mask,
-              std::vector<std::shared_ptr<fields::OutputField<DataType>>> &outputFields) {
+              std::vector<std::shared_ptr<fields::OutputField<DataType>>> &outputFields,
+              std::shared_ptr<fields::OutputField<DataType>> relativeDensity = nullptr,
+              std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr) {
       GraficOutput<DataType> output(filename, context, generators,
-                                    cosmology, pvarValue, center, subsample, supersample, input_mask, outputFields);
+                                    cosmology, pvarValue, center, subsample, supersample, input_mask, outputFields,
+                                    relativeDensity, relativeVelocity);
       output.write();
     }
 

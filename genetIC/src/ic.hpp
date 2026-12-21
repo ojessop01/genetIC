@@ -32,6 +32,7 @@
 #include "simulation/particles/mapper/gasmapper.hpp"
 #include "simulation/particles/mapper/graficmapper.hpp"
 #include "simulation/particles/offsetgenerator.hpp"
+#include "simulation/particles/relativemodes.hpp"
 #include "tools/logging.hpp"
 #include "dummyic.hpp"
 
@@ -150,6 +151,12 @@ protected:
 
   //! Value of passive variable for refinement masks if needed
   T pvarValue = 1.0;
+
+  bool useRelativeDensity = false; //!< If true, include the baryon-CDM relative density
+  bool useRelativeVelocity = false; //!< If true, include the baryon-CDM relative velocity
+  std::shared_ptr<fields::OutputField<GridDataType>> relativeDensityField; //!< delta_b - delta_c
+  std::shared_ptr<fields::OutputField<GridDataType>> relativeVelocityField; //!< Field with Zeldovich velocity v_b - v_c
+  std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> relativeVelocityGenerator; //!< Particle generator for relativeVelocityField
 
   //! High-pass filtering scale defined for variance calculations
   T variance_filterscale = -1.0;
@@ -756,6 +763,35 @@ public:
     this->multiLevelContext.setPowerspectrumGenerator(*spectrum);
   }
 
+  //! \brief Use a separate CAMB file, for redshift z, to calculate the baryon-CDM relative modes
+  void setRelativeModeCamb(std::string cambFilePath, T z) {
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    if (camb == nullptr)
+      throw std::runtime_error("camb_relative must come after camb");
+    camb->setRelativeModeFile(cambFilePath, z);
+  }
+
+  //! Interpret an on/off setting in the parameter file
+  static bool parseOnOff(const std::string &value) {
+    if (value != "on" && value != "off")
+      throw std::runtime_error("Expected 'on' or 'off', but found '" + value + "'");
+    return value == "on";
+  }
+
+  //! \brief Include the baryon-CDM relative density in the particle masses
+  void setIsocurvature(std::string value) {
+    useRelativeDensity = parseOnOff(value);
+    if (useRelativeVelocity && !useRelativeDensity)
+      throw std::runtime_error("streaming_velocity requires isocurvature to be on");
+  }
+
+  //! \brief Include the baryon-CDM relative velocity. This also changes the relative density, so turns that on too.
+  void setStreamingVelocity(std::string value) {
+    useRelativeVelocity = parseOnOff(value);
+    if (useRelativeVelocity)
+      useRelativeDensity = true;
+  }
+
   //! \brief Use a power law spectrum with specified amplitude
   void setPowerLawAmplitude(T amplitude) {
     spectrum = std::make_unique<cosmology::PowerLawPowerSpectrum<GridDataType>>(this->cosmology, amplitude);
@@ -850,11 +886,34 @@ public:
   }
 
 
+  //! Calculate the baryon-CDM relative fields from the white noise, which already includes any modifications
+  void initialiseRelativeModeFields() {
+    auto camb = dynamic_cast<cosmology::CAMB<GridDataType> *>(spectrum.get());
+    if (camb == nullptr)
+      throw std::runtime_error("isocurvature and streaming_velocity require a CAMB transfer function");
+    if (cosmology.OmegaBaryons0 <= 0)
+      throw std::runtime_error("isocurvature and streaming_velocity require baryons (Ob > 0)");
+    if (useBaryonTransferFunction)
+      throw std::runtime_error("isocurvature and streaming_velocity can't be used together with baryon_tf_on");
+
+    camb->prepareRelativeModes(cosmology, useRelativeVelocity);
+
+    relativeDensityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+    relativeDensityField->applyPowerSpectrumFor(particle::species::relative_density);
+    if (useRelativeVelocity) {
+      relativeVelocityField = std::make_shared<fields::OutputField<GridDataType>>(*outputFields[0]);
+      relativeVelocityField->applyPowerSpectrumFor(particle::species::relative_velocity);
+    }
+  }
+
   //! Applies appropriate power spectrum to all fields.
   virtual void applyPowerSpec() {
     // This only makes sense if our output field so far is white noise
     assert(outputFields[0]->getTransferType() == particle::species::whitenoise);
     assert(outputFields.size()==1);
+
+    if(useRelativeDensity)
+      initialiseRelativeModeFields();
 
     if(useBaryonTransferFunction) {
       // make a copy of the white noise field:
@@ -1103,6 +1162,40 @@ public:
 
   }
 
+  //! Returns the generators for particle output, which include the baryon-CDM relative modes if these are enabled
+  particle::SpeciesToGeneratorMap<GridDataType> getParticleGeneratorsForOutput() {
+    if (!useRelativeDensity)
+      return pParticleGenerator;
+
+    using RelativeModeGeneratorType = particle::RelativeModeMultiLevelParticleGenerator<GridDataType>;
+    particle::SpeciesToGeneratorMap<GridDataType> generators;
+    for (auto species : {particle::dm, particle::baryon})
+      generators[species] = std::make_shared<RelativeModeGeneratorType>(
+        pParticleGenerator[species], relativeDensityField, relativeVelocityGenerator,
+        cosmology.OmegaBaryons0 / cosmology.OmegaM0, species);
+    return generators;
+  }
+
+  //! Prepares the baryon-CDM relative fields for output, combining the zoom levels as for the overdensity field
+  void combineRelativeModeLevels() {
+    relativeDensityField->combineLevels();
+    relativeDensityField->toReal();
+
+    // The relative density is applied to the masses, so these have to remain positive
+    const T fBaryon = cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+    for (size_t level = 0; level < multiLevelContext.getNumLevels(); ++level) {
+      for (auto value : relativeDensityField->getFieldForLevel(level).getDataVector()) {
+        const T delta = tools::datatypes::real_part_if_complex(value);
+        if (delta * fBaryon >= 1 || delta * (fBaryon - 1) >= 1)
+          throw std::runtime_error("The baryon-CDM relative density is too large: some particles would have negative mass");
+      }
+    }
+
+    if (useRelativeVelocity)
+      relativeVelocityGenerator = std::make_shared<particle::MultiLevelParticleGenerator<GridDataType,
+        particle::ZeldovichParticleGenerator<GridDataType>>>(*relativeVelocityField, cosmology, epsNorm);
+  }
+
   //! Runs commands of a given parameter file to set up the input mapper
   void setInputMapper(std::string fname) {
     if (multiLevelContext.getNumLevels() == 0)
@@ -1310,6 +1403,9 @@ public:
     initialiseRandomComponentIfUninitialised();
     applyPowerSpec();
     ensureParticleGeneratorInitialised();
+    if (useRelativeDensity)
+      combineRelativeModeLevels();
+    auto outputGenerators = getParticleGeneratorsForOutput();
 
     logging::entry() << "Writing output; number dm particles=" << pMapper->size_dm()
          << ", number gas particles=" << pMapper->size_gas() << endl;
@@ -1324,21 +1420,21 @@ public:
       case OutputFormat::gadget2:
       case OutputFormat::gadget3:
         gadget::save<float>(getOutputPath() + ".gadget", boxlen, *pMapper,
-                            pParticleGenerator,
+                            outputGenerators,
                             cosmology, static_cast<int>(outputFormat),
                             nGadgetFiles);
         break;
       case OutputFormat::gadgethdf:
-        gadgethdf::save<float>(getOutputPath(), boxlen, *pMapper, pParticleGenerator, cosmology,
+        gadgethdf::save<float>(getOutputPath(), boxlen, *pMapper, outputGenerators, cosmology,
                                nGadgetFiles);
         break;
       case OutputFormat::swift:
-        swift::save<float>(getOutputPath(), boxlen, *pMapper, pParticleGenerator, cosmology,
+        swift::save<float>(getOutputPath(), boxlen, *pMapper, outputGenerators, cosmology,
                                nGadgetFiles);
         break;
 
       case OutputFormat::tipsy:
-        tipsy::save(getOutputPath() + ".tipsy", boxlen, pParticleGenerator,
+        tipsy::save(getOutputPath() + ".tipsy", boxlen, outputGenerators,
                     pMapper, cosmology);
         break;
       case OutputFormat::grafic:
@@ -1352,7 +1448,8 @@ public:
 
         grafic::save(getOutputPath() + ".grafic",
                      pParticleGenerator, multiLevelContext, cosmology, pvarValue, centre,
-                     subsample, supersample, zoomParticleArray, outputFields);
+                     subsample, supersample, zoomParticleArray, outputFields,
+                     relativeDensityField, relativeVelocityGenerator);
         break;
       default:
         throw std::runtime_error("Unknown output format");

@@ -70,6 +70,11 @@ void setup_parser(tools::ClassDispatch<ICType, void> &dispatch) {
     dispatch.add_class_route("camb", &ICType::setCambDat);
     dispatch.add_class_route("powerlaw_amplitude", &ICType::setPowerLawAmplitude);
 
+    // Baryon-CDM relative modes
+    dispatch.add_class_route("isocurvature", &ICType::setIsocurvature);
+    dispatch.add_class_route("streaming_velocity", &ICType::setStreamingVelocity);
+    dispatch.add_class_route("camb_relative", &ICType::setRelativeModeCamb);
+
     // Set output paths and format
     dispatch.add_class_route("outdir", &ICType::setOutDir);
     dispatch.add_class_route("outname", &ICType::setOutName);

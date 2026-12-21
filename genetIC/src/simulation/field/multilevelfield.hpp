@@ -465,7 +465,8 @@ namespace fields {
       for (size_t i = 0; i < multiLevelContext->getNumLevels(); ++i) {
         auto &grid = multiLevelContext->getGridForLevel(i);
 
-        getFieldForLevel(i).applyTransferFunction(*multiLevelContext->getCovariance(i, ofSpecies), 0.5);
+        getFieldForLevel(i).applyTransferFunction(*multiLevelContext->getCovariance(i, ofSpecies),
+                                                  particle::isRelativeMode(ofSpecies) ? 1.0 : 0.5);
 
       }
     }
