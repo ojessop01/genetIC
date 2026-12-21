@@ -83,9 +83,14 @@ namespace filters {
     using HighFilterType = filters::ComplementaryCovarianceFilterAdaptor<LowFilterType>;
   public:
 
+    /*! \brief Constructor
+        \param fromContext - multi-level context to build the filters for
+        \param forCombining - if true, return the filters needed to combine the levels of a field, even if another
+                              field on this context has already been combined
+    */
     template<typename S>
-    explicit FilterFamily(const multilevelgrid::MultiLevelGridBase<T, S> &fromContext) {
-      if(fromContext.getLevelsAreCombined()) {
+    explicit FilterFamily(const multilevelgrid::MultiLevelGridBase<T, S> &fromContext, bool forCombining = false) {
+      if(fromContext.getLevelsAreCombined() && !forCombining) {
         // Output fields have been generated already...
         // Regard levels as independent. Strictly the filters should now be spatial, i.e. each grid
         // is used in its own domain of validity, but we assume we are only interested in the highest

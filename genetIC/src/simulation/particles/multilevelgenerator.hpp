@@ -99,7 +99,7 @@ namespace particle {
 
       logging::entry() << "Combining information from different levels..." << endl;
 
-      auto filters = generator.overdensityField.getFilters();
+      auto filters = generator.overdensityField.getCombinationFilters();
 
       for (size_t level = 1; level < nlevels; ++level) {
 

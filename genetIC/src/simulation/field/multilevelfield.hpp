@@ -163,6 +163,23 @@ namespace fields {
       return filters::FilterFamily<T>(*multiLevelContext);
     }
 
+    //! Returns the filters for combining the levels of this field, even if another field has already been combined
+    filters::FilterFamily<T> getCombinationFilters() const {
+      assertContextConsistent();
+      return filters::FilterFamily<T>(*multiLevelContext, true);
+    }
+
+    //! Replaces the low-frequency information on each zoom level with that from the level below
+    void combineLevels() {
+      toFourier();
+      auto filters = getCombinationFilters();
+      for (size_t level = 1; level < getNumLevels(); ++level) {
+        getFieldForLevel(level).applyFilter(filters.getHighPassFilterForLevel(level));
+        getFieldForLevel(level).addFieldFromDifferentGridWithFilter(getFieldForLevel(level - 1),
+                                                                    filters.getLowPassFilterForLevel(level - 1));
+      }
+    }
+
     //! Adds the specified multi-level field to this one.
     void operator+=(const MultiLevelField<DataType> &other) {
       addScaled(other, 1.0);
