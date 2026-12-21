@@ -273,8 +273,8 @@ namespace io {
       The relative velocity is not included: PPT cannot describe this decaying mode (see section 2.7 of Hahn, Rampf &
       Uhlemann 2021), so it has to be added at first order afterwards.
 
-      PPT assumes a periodic grid, which for zoom grids loses the mean density and displacement of the grid. These are
-      added back here. The remaining errors from non-periodicity are confined to the edges of the zoom grid.
+      PPT assumes a periodic grid. For zoom grids, the mean density and the contribution to the displacement from scales
+      larger than the grid have to be taken from the multi-level matter field.
       */
       void calculatePPTBaryons(const grids::Grid<T> &targetGrid, const particle::ParticleEvaluator<DataType> &matter,
                                const fields::EvaluatorBase<DataType, T> &matterOverdensity,
@@ -284,6 +284,9 @@ namespace io {
         const double fCDM = 1 - cosmology.OmegaBaryons0 / cosmology.OmegaM0;
 
         std::vector<double> deltaM(targetGrid.size3), delta0(targetGrid.size3);
+        std::array<std::vector<double>, 3> displacement;
+        if (!targetGrid.coversFullSimulation())
+          displacement.fill(std::vector<double>(targetGrid.size3));
         double meanDelta = 0, meanX = 0, meanY = 0, meanZ = 0, meanVx = 0, meanVy = 0, meanVz = 0;
 
 #pragma omp parallel for reduction(+ : meanDelta, meanX, meanY, meanZ, meanVx, meanVy, meanVz)
@@ -296,6 +299,11 @@ namespace io {
               delta0[i_ppt] = fCDM * tools::datatypes::real_part_if_complex(relativeDensity[i]);
 
               const auto particle = matter.getParticleNoOffset(i);
+              if (!targetGrid.coversFullSimulation()) {
+                displacement[0][i_ppt] = particle.pos.x;
+                displacement[1][i_ppt] = particle.pos.y;
+                displacement[2][i_ppt] = particle.pos.z;
+              }
               meanDelta += deltaM[i_ppt] / targetGrid.size3;
               meanX += particle.pos.x / targetGrid.size3;
               meanY += particle.pos.y / targetGrid.size3;
@@ -307,18 +315,19 @@ namespace io {
           }
         }
 
-        const double hbar = particle::ppt::evolve(n, targetGrid.cellSize, deltaM, delta0, {meanX, meanY, meanZ},
+        const double hbar = particle::ppt::evolve(n, targetGrid.cellSize, deltaM, delta0, std::move(displacement),
                                                   density, velocity);
         logging::entry() << "Calculated baryon density and velocity using PPT with hbar = " << hbar << std::endl;
 
-        // The mean velocity includes any velocity_offset
+        // Any velocity_offset is included in the matter velocity, but not the displacement
         const double velocityRatio = cosmology::zeldovichVelocityToOffsetRatio(cosmology);
-        const std::array<double, 3> meanVelocity{meanVx, meanVy, meanVz};
+        const std::array<double, 3> velocityOffset{meanVx - velocityRatio * meanX, meanVy - velocityRatio * meanY,
+                                                   meanVz - velocityRatio * meanZ};
 #pragma omp parallel for
         for (size_t i = 0; i < targetGrid.size3; ++i) {
           density[i] += meanDelta;
           for (int dir = 0; dir < 3; ++dir)
-            velocity[dir][i] = (velocity[dir][i] * velocityRatio + meanVelocity[dir]) * velFactor;
+            velocity[dir][i] = (velocity[dir][i] * velocityRatio + velocityOffset[dir]) * velFactor;
         }
       }
 
