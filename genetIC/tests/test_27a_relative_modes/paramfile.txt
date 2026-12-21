@@ -1,0 +1,29 @@
+# Baryon-CDM relative density and velocity, for particles with a zoom
+
+
+# output parameters
+outdir	 ./
+outformat gadgethdf
+outname test
+
+# cosmology:
+Om  0.279
+Ol  0.721
+Ob  0.05
+s8  0.817
+zin	99
+camb	../camb_transfer_kmax40_z0_post2015.dat
+
+# baryon-CDM relative density and velocity, evolved from z=500
+camb_relative ../camb_transfer_kmax40_z500.dat 500
+streaming_velocity on
+
+random_seed_real_space	8896131
+
+base_grid 50.0 16
+center 25 25 25
+select_sphere 4
+zoom_grid 2 16
+
+
+done

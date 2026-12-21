@@ -252,9 +252,12 @@ namespace particle {
         return (pEval.get()->*func)();
       }
 
-      //! Gets the mass in the cell currently pointed at.
+      //! Gets the mass of the particle currently pointed at.
       T getMass() const {
-        return getParticleProperty(&ParticleEvaluator<GridDataType>::getMass);
+        EvaluatorPtrType pEval;
+        size_t id;
+        std::tie(pEval, id) = getParticleEvaluatorAndIndex();
+        return pEval->getMassForParticle(id);
       }
 
       //! Gets the smoothing scale in the cell currently pointed at.
