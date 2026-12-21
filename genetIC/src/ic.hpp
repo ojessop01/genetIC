@@ -154,6 +154,7 @@ protected:
 
   bool useRelativeDensity = false; //!< If true, include the baryon-CDM relative density
   bool useRelativeVelocity = false; //!< If true, include the baryon-CDM relative velocity
+  bool graficUseSPT = false; //!< If true, use linear theory instead of PPT for grafic baryons with relative modes
   std::shared_ptr<fields::OutputField<GridDataType>> relativeDensityField; //!< delta_b - delta_c
   std::shared_ptr<fields::OutputField<GridDataType>> relativeVelocityField; //!< Field with Zeldovich velocity v_b - v_c
   std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<GridDataType>> relativeVelocityGenerator; //!< Particle generator for relativeVelocityField
@@ -790,6 +791,11 @@ public:
     useRelativeVelocity = parseOnOff(value);
     if (useRelativeVelocity)
       useRelativeDensity = true;
+  }
+
+  //! \brief Use linear theory (on) or PPT (off, the default) for the baryons in grafic output with relative modes
+  void setGraficUseSPT(std::string value) {
+    graficUseSPT = parseOnOff(value);
   }
 
   //! \brief Use a power law spectrum with specified amplitude
@@ -1449,7 +1455,7 @@ public:
         grafic::save(getOutputPath() + ".grafic",
                      pParticleGenerator, multiLevelContext, cosmology, pvarValue, centre,
                      subsample, supersample, zoomParticleArray, outputFields,
-                     relativeDensityField, relativeVelocityGenerator);
+                     relativeDensityField, relativeVelocityGenerator, graficUseSPT);
         break;
       default:
         throw std::runtime_error("Unknown output format");

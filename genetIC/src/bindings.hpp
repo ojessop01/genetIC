@@ -74,6 +74,7 @@ void setup_parser(tools::ClassDispatch<ICType, void> &dispatch) {
     dispatch.add_class_route("isocurvature", &ICType::setIsocurvature);
     dispatch.add_class_route("streaming_velocity", &ICType::setStreamingVelocity);
     dispatch.add_class_route("camb_relative", &ICType::setRelativeModeCamb);
+    dispatch.add_class_route("grafic_use_spt", &ICType::setGraficUseSPT);
 
     // Set output paths and format
     dispatch.add_class_route("outdir", &ICType::setOutDir);

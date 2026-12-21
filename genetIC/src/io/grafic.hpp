@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <string>
 #include "src/simulation/particles/species.hpp"
+#include "src/simulation/particles/ppt.hpp"
 
 namespace io {
   namespace grafic {
@@ -57,6 +58,7 @@ namespace io {
 
       std::shared_ptr<fields::OutputField<DataType>> relativeDensity; //!< Baryon-CDM relative density, or nullptr
       std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity; //!< Generates particles with the baryon-CDM relative velocity, or nullptr
+      bool useLinearBaryons; //!< If true, use linear theory instead of PPT for the baryons when there are relative modes
 
     public:
       /*! \brief Constructor
@@ -73,6 +75,8 @@ namespace io {
           \param outFields - vector of output overdensity fields (needed for baryon output).
           \param relativeDensity - baryon-CDM relative density field delta_bc, or nullptr
           \param relativeVelocity - generator of particles with the baryon-CDM relative velocity v_bc, or nullptr
+          \param useLinearBaryons - if true, use linear theory instead of PPT for the baryons in the presence of
+                                    relative modes
       */
       GraficOutput(const std::string &fname,
                    multilevelgrid::MultiLevelGrid<DataType> &levelContext,
@@ -85,12 +89,14 @@ namespace io {
                    std::vector<std::vector<size_t>> &input_mask,
                    std::vector<std::shared_ptr<fields::OutputField<DataType>>> outFields,
                    std::shared_ptr<fields::OutputField<DataType>> relativeDensity = nullptr,
-                   std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr) :
+                   std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr,
+                   bool useLinearBaryons = false) :
         outputFilename(fname),
         cosmology(cosmology),
         pvarValue(pvarValue),
         relativeDensity(relativeDensity),
-        relativeVelocity(relativeVelocity) {
+        relativeVelocity(relativeVelocity),
+        useLinearBaryons(useLinearBaryons) {
 
         this->generators = particleGenerators;
         this->outputFields = outFields;
@@ -163,6 +169,13 @@ namespace io {
             filenames.push_back(name);
         }
 
+        const bool usePPT = relativeDensity != nullptr && !useLinearBaryons;
+        std::vector<double> pptDensity;
+        std::array<std::vector<double>, 3> pptVelocity;
+        if (usePPT)
+          calculatePPTBaryons(targetGrid, *evaluator_dm, *overdensityFieldEvaluator, *relativeDensityEvaluator,
+                              pptDensity, pptVelocity);
+
         std::vector<tools::MemMapFileWriter> files;
 
 
@@ -218,15 +231,23 @@ namespace io {
                 if (relativeVelocityEvaluator != nullptr)
                   velBC = Coordinate<float>(relativeVelocityEvaluator->getParticleNoOffset(i).vel * velFactor);
 
-                Coordinate<float> velBaryon = velScaled + velBC * (1 - fBaryon);
+                relativeModeMaps[3][file_index] = deltab - fBaryon * deltaBC;
+                relativeModeMaps[4][file_index] = (1 - fBaryon) * (1 - fBaryon * deltaBC);
+
+                Coordinate<float> velBaryon = velScaled;
+                if (usePPT) {
+                  const size_t i_ppt = (i_x * targetGrid.size + i_y) * targetGrid.size + i_z;
+                  deltab = pptDensity[i_ppt];
+                  velBaryon = Coordinate<float>(pptVelocity[0][i_ppt], pptVelocity[1][i_ppt], pptVelocity[2][i_ppt]);
+                } else {
+                  deltab += (1 - fBaryon) * deltaBC;
+                }
+                velBaryon += velBC * (1 - fBaryon);
                 velScaled -= velBC * fBaryon;
 
                 relativeModeMaps[0][file_index] = velBaryon.x;
                 relativeModeMaps[1][file_index] = velBaryon.y;
                 relativeModeMaps[2][file_index] = velBaryon.z;
-                relativeModeMaps[3][file_index] = deltab - fBaryon * deltaBC;
-                relativeModeMaps[4][file_index] = (1 - fBaryon) * (1 - fBaryon * deltaBC);
-                deltab += (1 - fBaryon) * deltaBC;
               }
 
               varMaps[0][file_index] = velScaled.x;
@@ -246,6 +267,60 @@ namespace io {
         iordOffset += targetGrid.size3;
       }
 
+
+      /*! \brief Calculate the baryon density and velocity (in grafic units) on the given grid using PPT
+
+      The relative velocity is not included: PPT cannot describe this decaying mode (see section 2.7 of Hahn, Rampf &
+      Uhlemann 2021), so it has to be added at first order afterwards.
+
+      PPT assumes a periodic grid, which for zoom grids loses the mean density and displacement of the grid. These are
+      added back here. The remaining errors from non-periodicity are confined to the edges of the zoom grid.
+      */
+      void calculatePPTBaryons(const grids::Grid<T> &targetGrid, const particle::ParticleEvaluator<DataType> &matter,
+                               const fields::EvaluatorBase<DataType, T> &matterOverdensity,
+                               const fields::EvaluatorBase<DataType, T> &relativeDensity,
+                               std::vector<double> &density, std::array<std::vector<double>, 3> &velocity) const {
+        const int n = targetGrid.size;
+        const double fCDM = 1 - cosmology.OmegaBaryons0 / cosmology.OmegaM0;
+
+        std::vector<double> deltaM(targetGrid.size3), delta0(targetGrid.size3);
+        double meanDelta = 0, meanX = 0, meanY = 0, meanZ = 0, meanVx = 0, meanVy = 0, meanVz = 0;
+
+#pragma omp parallel for reduction(+ : meanDelta, meanX, meanY, meanZ, meanVx, meanVy, meanVz)
+        for (int i_x = 0; i_x < n; ++i_x) {
+          for (int i_y = 0; i_y < n; ++i_y) {
+            for (int i_z = 0; i_z < n; ++i_z) {
+              const size_t i = targetGrid.getIndexFromCoordinateNoWrap(i_x, i_y, i_z);
+              const size_t i_ppt = (size_t(i_x) * n + i_y) * n + i_z;
+              deltaM[i_ppt] = tools::datatypes::real_part_if_complex(matterOverdensity[i]);
+              delta0[i_ppt] = fCDM * tools::datatypes::real_part_if_complex(relativeDensity[i]);
+
+              const auto particle = matter.getParticleNoOffset(i);
+              meanDelta += deltaM[i_ppt] / targetGrid.size3;
+              meanX += particle.pos.x / targetGrid.size3;
+              meanY += particle.pos.y / targetGrid.size3;
+              meanZ += particle.pos.z / targetGrid.size3;
+              meanVx += particle.vel.x / targetGrid.size3;
+              meanVy += particle.vel.y / targetGrid.size3;
+              meanVz += particle.vel.z / targetGrid.size3;
+            }
+          }
+        }
+
+        const double hbar = particle::ppt::evolve(n, targetGrid.cellSize, deltaM, delta0, {meanX, meanY, meanZ},
+                                                  density, velocity);
+        logging::entry() << "Calculated baryon density and velocity using PPT with hbar = " << hbar << std::endl;
+
+        // The mean velocity includes any velocity_offset
+        const double velocityRatio = cosmology::zeldovichVelocityToOffsetRatio(cosmology);
+        const std::array<double, 3> meanVelocity{meanVx, meanVy, meanVz};
+#pragma omp parallel for
+        for (size_t i = 0; i < targetGrid.size3; ++i) {
+          density[i] += meanDelta;
+          for (int dir = 0; dir < 3; ++dir)
+            velocity[dir][i] = (velocity[dir][i] * velocityRatio + meanVelocity[dir]) * velFactor;
+        }
+      }
 
       //! \brief Output the header for a given level of the simulation.
       /*!
@@ -296,6 +371,7 @@ namespace io {
     \param outputFields - Vector of references to underlying overdensity fields
     \param relativeDensity - baryon-CDM relative density field, or nullptr
     \param relativeVelocity - generator of particles with the baryon-CDM relative velocity, or nullptr
+    \param useLinearBaryons - if true, use linear theory instead of PPT for the baryons when there are relative modes
     */
     template<typename DataType, typename T=tools::datatypes::strip_complex<DataType>>
     void save(const std::string &filename,
@@ -306,10 +382,11 @@ namespace io {
               std::vector<std::vector<size_t>> &input_mask,
               std::vector<std::shared_ptr<fields::OutputField<DataType>>> &outputFields,
               std::shared_ptr<fields::OutputField<DataType>> relativeDensity = nullptr,
-              std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr) {
+              std::shared_ptr<particle::AbstractMultiLevelParticleGenerator<DataType>> relativeVelocity = nullptr,
+              bool useLinearBaryons = false) {
       GraficOutput<DataType> output(filename, context, generators,
                                     cosmology, pvarValue, center, subsample, supersample, input_mask, outputFields,
-                                    relativeDensity, relativeVelocity);
+                                    relativeDensity, relativeVelocity, useLinearBaryons);
       output.write();
     }
 
