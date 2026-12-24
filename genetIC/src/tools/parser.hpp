@@ -162,7 +162,7 @@ namespace tools {
       std::string s;
       input_stream >> s;
 
-      if (s[0] == '#' || s[0] == '%') // comment
+      if (s.empty() || s[0] == '#' || s[0] == '%') // blank line or comment
         return;
 
       decltype(_map.at(s).first.get()) function;
