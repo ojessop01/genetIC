@@ -708,9 +708,18 @@ namespace grids {
                      pUnderlying->cellSofteningScale),
       offset((Coordinate<T>(0.5 * this->pUnderlying->thisGridSize) - center) / this->pUnderlying->cellSize) {}
 
+    //! \brief Constructor - specifies the underlying grid and the centering offset as an integer number of its cells
+    CenteredGrid(GridPtrType pUnderlying, const Coordinate<int> &cellOffset) :
+      VirtualGrid<T>(pUnderlying), offset(cellOffset) {}
+
     //! Outputs debug information
     void debugName(std::ostream &s) const override {
       s << "CenteredGrid";
+    }
+
+    //! Returns the offset vector as an integer number of cells.
+    const Coordinate<int> &getCellOffset() const {
+      return this->offset;
     }
 
     //! Returns the offset vector in co-moving co-ordinates.
