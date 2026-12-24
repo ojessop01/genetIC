@@ -1,0 +1,23 @@
+# Test that a spliced field can be transformed to real space and back
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed_real_space	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat grafic
+
+base_grid 50.0 16
+centre 25 25 25
+select_sphere 10
+splice 8896132
+
+done
+
+dump_grid 0
+dump_ps 0
