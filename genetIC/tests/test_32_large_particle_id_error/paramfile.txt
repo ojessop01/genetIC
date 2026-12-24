@@ -1,0 +1,16 @@
+# Test an error is generated for a particle ID that only appears valid if truncated to 32 bits
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat tipsy
+
+base_grid 50.0 8
+id_file ids.txt

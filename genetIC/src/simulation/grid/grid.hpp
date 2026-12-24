@@ -634,7 +634,7 @@ namespace grids {
     virtual Coordinate<int> getCoordinateFromIndex(size_t id) const {
       size_t x, y;
 
-      if ((unsigned) id >= size3) {
+      if (id >= size3) {
         throw std::runtime_error("Index out of range");
       }
 
