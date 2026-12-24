@@ -58,6 +58,10 @@ def compare(f1,f2) :
             assert 'u' in f1.gas.loadable_keys()
             npt.assert_almost_equal(f1.gas['u'], f2.gas['u'], decimal=5)
 
+def compare_internal_energy(reference_file, sim):
+    npt.assert_allclose(np.asarray(sim.gas['u']), np.loadtxt(reference_file), rtol=1e-5)
+    print("Internal energy matches")
+
 def post_compare_diagnostic_plot(f1,f2):
     import pylab as p
     p.figure(figsize=(12,7))
@@ -240,6 +244,8 @@ def default_comparisons():
         raise RuntimeError("More than one particle file to test against. Don't know which to use")
     if len(output_file)>0 and os.path.exists(sys.argv[1]+"/reference_output"):
         compare(pynbody.load(output_file[0]),pynbody.load(sys.argv[1]+"/reference_output"))
+    if len(output_file)>0 and os.path.exists(sys.argv[1]+"/reference_internal_energy.txt"):
+        compare_internal_energy(sys.argv[1]+"/reference_internal_energy.txt", pynbody.load(output_file[0]))
 
 if __name__=="__main__":
     warnings.simplefilter("ignore")
