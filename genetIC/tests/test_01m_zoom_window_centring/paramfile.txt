@@ -1,0 +1,22 @@
+# Test the zoom grid is centred on a region which only just fits inside it
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat tipsy
+
+base_grid 50.0 32
+
+# 15 cells on a side, starting at cell (0, 15, 1), to be fitted in a 16 cell window
+centre 11.71875 35.15625 13.28125
+select_cube 23.4
+zoom_grid 2 32
+
+done

@@ -221,15 +221,16 @@ public:
 
       // There is an edge case where T is int, newSize is odd, and also getSize()==newSize, where the new
       // window might be aligned too far up to capture the old lower corner. Fix this:
-      if (lowerCornerInclusive.x > oldLCI.x) {
+      // (NB use contains rather than comparing coordinates, as the new window may have wrapped)
+      if (!contains(oldLCI.x, 0)) {
         lowerCornerInclusive.x -= 1;
         upperCornerExclusive.x -= 1;
       }
-      if (lowerCornerInclusive.y > oldLCI.z) {
+      if (!contains(oldLCI.y, 1)) {
         lowerCornerInclusive.y -= 1;
         upperCornerExclusive.y -= 1;
       }
-      if (lowerCornerInclusive.z > oldLCI.z) {
+      if (!contains(oldLCI.z, 2)) {
         lowerCornerInclusive.z -= 1;
         upperCornerExclusive.z -= 1;
       }
