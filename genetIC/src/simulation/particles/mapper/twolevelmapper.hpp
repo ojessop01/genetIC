@@ -402,6 +402,7 @@ namespace particle {
 
 
         std::vector<size_t> level2particles;
+        std::vector<size_t> level1CellsOfLevel2Particles; // the level 1 cells replaced by the flagged level 2 particles
         level2particles.resize(orderedParticleIndices.size() - firstHrParticleInInput);
 
         // N.B. the following parallelism does not seem to achieve much speed-up.
@@ -412,9 +413,9 @@ namespace particle {
         {
 #endif
           std::vector<size_t> hrCellsCache;
-          std::vector<size_t> localLrParticles;
+          std::vector<size_t> localLrCells;
           hrCellsCache.resize(n_hr_per_lr);
-          size_t lrParticleLastAccessed = std::numeric_limits<size_t>::max();
+          size_t lrCellLastAccessed = std::numeric_limits<size_t>::max();
 
 #ifdef OPENMP
 #pragma omp for schedule(static, n_hr_per_lr*10)
@@ -426,13 +427,14 @@ namespace particle {
             if (lr_index >= level1ParticlesToReplace.size())
               throw std::runtime_error("Particle ID out of range");
 
-            // find the low-res particle.
+            // find the low-res cell. The HR particles are ordered by level1CellsToReplace; the elements of
+            // level1ParticlesToReplace do not in general correspond, since they are sorted by particle ID.
 
-            if (lrParticleLastAccessed != level1ParticlesToReplace[lr_index]) {
-              lrParticleLastAccessed = level1ParticlesToReplace[lr_index];
-              localLrParticles.push_back(lrParticleLastAccessed);
+            if (lrCellLastAccessed != level1CellsToReplace[lr_index]) {
+              lrCellLastAccessed = level1CellsToReplace[lr_index];
+              localLrCells.push_back(lrCellLastAccessed);
               // get all the HR particles
-              insertLevel2IdsFromLevel1CellId(level1CellsToReplace[lr_index], hrCellsCache.begin());
+              insertLevel2IdsFromLevel1CellId(lrCellLastAccessed, hrCellsCache.begin());
             }
 
             // work out which of these this particle must be and push it onto
@@ -450,12 +452,22 @@ namespace particle {
 #pragma omp critical
 #endif
           {
-            level1particles.insert(level1particles.end(), localLrParticles.begin(), localLrParticles.end());
+            level1CellsOfLevel2Particles.insert(level1CellsOfLevel2Particles.end(),
+                                                localLrCells.begin(), localLrCells.end());
           }
 
 #ifdef OPENMP
         }
 #endif
+
+        if (!level1CellsOfLevel2Particles.empty()) {
+          // Translate from level 1 cells to level 1 particles, in the same way as in the constructor
+          tools::sortAndEraseDuplicate(level1CellsOfLevel2Particles);
+          auto pLevel1Indept = pLevel1->withIndependentFlags();
+          pLevel1Indept->unflagAllParticles();
+          pLevel1Indept->getFinestGrid()->flagCells(level1CellsOfLevel2Particles);
+          pLevel1Indept->getFlaggedParticles(level1particles);
+        }
 
         // The divided particle lists will now be passed to the underlying particle mappers,
         // which require the input to be sorted

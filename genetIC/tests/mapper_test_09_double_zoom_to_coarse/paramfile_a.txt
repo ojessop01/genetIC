@@ -1,0 +1,22 @@
+# Test IDs selected on the finest level of a double zoom are mapped to the correct coarse cells
+
+outdir	 ./
+outformat gadget2
+outname test_1
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+camb	../camb_transfer_kmax40_z0.dat
+random_seed	8896131
+
+base_grid 50 32
+
+centre 25 25 25
+select_sphere 7
+zoom_grid 2 32
+
+select_sphere 4
+zoom_grid 2 32
