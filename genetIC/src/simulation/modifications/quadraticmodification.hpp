@@ -70,9 +70,9 @@ namespace modifications {
         pushedfields, field.getTransferType(),
         false /* the fields still represent a vector, not a covector */ );
 
-      result->applyTransferRatio(field.getTransferType(), particle::species::dm);
-      // always want the variance of the dm overdensity field
-      // The above applies C_DM^(1/2) if field.transferType is whitenoise. If field.transferType is already dm,
+      result->applyTransferRatio(field.getTransferType(), particle::species::all);
+      // always want the variance of the matter overdensity field, which is what will be output
+      // The above applies C^(1/2) if field.transferType is whitenoise. If field.transferType is already all,
       // it's a null-op.
 
       for (size_t level = 0; level < this->underlying.getNumLevels(); level++) {
@@ -84,7 +84,7 @@ namespace modifications {
       result->convertToCovector();
 
 
-      result->applyTransferRatio(field.getTransferType(), particle::species::dm);
+      result->applyTransferRatio(field.getTransferType(), particle::species::all);
       // the transfer ratio for the incoming vector; i.e. this is applied here because we will be forming
       // <result | field> to calculate the value of the quadratic functional
 

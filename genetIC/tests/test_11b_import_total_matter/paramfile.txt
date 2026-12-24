@@ -1,0 +1,20 @@
+# Test importing a field when the CDM and total matter transfer functions differ
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	8896131
+camb	../../../example/planck_2018_transfer_out.dat
+
+outname test_1
+outdir	 ./
+outformat grafic
+
+base_grid 50.0 16
+import_level 0 reference_grid/grid-0.npy
+
+done
+
+dump_grid 0

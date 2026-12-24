@@ -845,7 +845,7 @@ public:
     levelField.loadGridData(filename);
     levelField.setFourier(false);
     levelField.toFourier();
-    outputFields[0]->applyTransferRatioOneLevel(particle::species::dm, particle::species::whitenoise, level); // transform back to whitenoise
+    outputFields[0]->applyTransferRatioOneLevel(particle::species::all, particle::species::whitenoise, level); // transform back to whitenoise
     logging::entry() << "... success!" << endl;
   }
 
