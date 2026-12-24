@@ -28,12 +28,14 @@ namespace tools {
   /*! \brief Returns the integer ratio of two variables, throwing a run-time error if the ratio is not sufficiently close to an integer
       \param p - numerator
       \param q - denominator
-      \param tolerance - how close to an integer we are willing to tolerate.
+      \param tolerance - how close to an integer we are willing to tolerate. This is increased if necessary to allow
+                         for the rounding error in the ratio itself, which matters for single precision.
   */
   template<typename T>
   int getRatioAndAssertInteger(T p, T q, T tolerance = 1e-8) {
     T ratio = p / q;
     int rounded_ratio = int(round(ratio));
+    tolerance = std::max(tolerance, 4 * std::numeric_limits<T>::epsilon() * std::abs(ratio));
     if (!(std::abs(T(rounded_ratio) - ratio) < tolerance)){
       throw std::runtime_error("The ratio is not an integer within tolerance");
     }
