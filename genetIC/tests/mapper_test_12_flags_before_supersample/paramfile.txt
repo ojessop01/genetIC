@@ -1,0 +1,21 @@
+# Test that flags are not altered by a command which updates the particle mapper
+
+outdir	 ./
+outformat gadget2
+outname test_1
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+camb	../camb_transfer_kmax40_z0.dat
+random_seed	8896131
+
+base_grid 50 16
+centre 25 25 25
+select_sphere 6
+zoom_grid 2 16
+
+select_sphere 12
+supersample 2
