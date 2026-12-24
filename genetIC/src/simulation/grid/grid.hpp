@@ -105,7 +105,9 @@ namespace grids {
     */
     Grid(T simsize, size_t n, T dx = 1.0, T x0 = 0.0, T y0 = 0.0, T z0 = 0.0,
          T massFrac = 0.0, T softScale = 1.0) :
-      periodicDomainSize(simsize), thisGridSize(dx * n),
+      periodicDomainSize(simsize),
+      // if covering the whole simulation, avoid dx * n since it may differ from simsize due to rounding
+      thisGridSize(size_t(tools::getRatioAndAssertInteger(simsize, dx)) == n ? simsize : dx * n),
       cellSize(dx), offsetLower(x0, y0, z0),
       size(n), size2(n * n), size3(n * n * n),
       simEquivalentSize((unsigned) tools::getRatioAndAssertInteger(simsize, dx)),
