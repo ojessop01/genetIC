@@ -7,7 +7,9 @@ function runtest {
   head -1  $1/paramfile.txt
   cd $1 || exit
   IC=${IC:-../../genetIC}
-  command="$IC paramfile.txt > IC_output.txt 2>&1"
+  # if arguments.txt exists, it contains additional command line arguments
+  ARGS=$(cat arguments.txt 2>/dev/null)
+  command="$IC paramfile.txt $ARGS > IC_output.txt 2>&1"
   eval "$command"
   if [[ $? -ne 0 && "$1" != *error* ]]
   then
