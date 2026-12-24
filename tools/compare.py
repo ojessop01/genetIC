@@ -84,7 +84,7 @@ def _try_opening(filename):
         os.system("xdg-open %s"%filename)
 
 def compare_grids(ref, test):
-    list_of_grids = [os.path.basename(x) for x in glob.glob(ref+"grid-?.npy")]
+    list_of_grids = [os.path.basename(x) for x in glob.glob(ref+"grid-?.npy") + glob.glob(ref+"grid-?-fourier.npy")]
     list_of_grids.sort()
     assert (len(list_of_grids) != 0), "Could not find reference grids in the reference_grid folder"
     for grid in list_of_grids:

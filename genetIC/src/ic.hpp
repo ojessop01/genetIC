@@ -887,6 +887,9 @@ public:
     // Output grid data:
     ostringstream filename;
     filename << outputFolder << "/" << prefix << "-" << level;
+    if (data.isFourier()) {
+      filename << "-fourier";
+    }
     filename << ".npy";
 
     data.dumpGridData(filename.str());
