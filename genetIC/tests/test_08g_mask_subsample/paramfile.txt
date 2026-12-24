@@ -1,0 +1,24 @@
+# Test that refinement masks are assigned to the correct level when the base grid is subsampled
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat grafic
+
+subsample 2
+
+base_grid 50.0 16
+centre 6 25 25
+select_sphere 5
+zoom_grid 2 16
+
+done
+
+dump_mask
