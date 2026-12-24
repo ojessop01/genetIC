@@ -157,6 +157,17 @@ namespace fields {
 
   static std::thread reporter;
 
+  //! Stops the reporter thread if the code exits while fields are still allocated, i.e. after an error in the paramfile.
+  //! (Destroying a thread that is still running would abort the program.)
+  static struct ReporterStopper {
+    ~ReporterStopper() {
+      if(reporter.joinable()) {
+        currentMemUsage = 0;
+        reporter.join();
+      }
+    }
+  } reporterStopper;
+
   void addMemUsage(size_t bytes) {
     currentMemUsage += bytes;
     if(currentMemUsage > peakMemUsage) {
