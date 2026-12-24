@@ -7,6 +7,7 @@ Usage: compare.py path_to_output/
  * compares the particle output (path_to_output/*.gadget or path_to_output/*.tipsy) with path_to_output/reference_output
  * compares the grid output (path_to_output/grid-?.npy) with path_to_output/reference_grid
  * compares the power spectrum output (path_to_output/*.ps) with path_to_output/reference_ps/*.ps
+ * compares the photogenic.txt file written with tipsy output with path_to_output/reference_photogenic.txt
 """
 
 
@@ -144,6 +145,10 @@ def compare_outputlogfile(reference_file, test_file):
                 assert(s in lines_in_output), "Line %s from reference.txt is not present in the logged output" % s
     print("Log output matches")
 
+def compare_photogenic(reference_file, test_file):
+    npt.assert_array_equal(np.loadtxt(reference_file, dtype=int), np.loadtxt(test_file, dtype=int))
+    print("Photogenic particle list matches")
+
 def get_grafic_files(path):
     return sorted(glob.glob(os.path.join(path,"*.grafic_*")))
 
@@ -229,6 +234,9 @@ def default_comparisons():
 
     if os.path.exists(sys.argv[1]+"/reference_grafic/"):
         compare_grafic(sys.argv[1]+"/reference_grafic/", sys.argv[1])
+
+    if os.path.exists(sys.argv[1]+"/reference_photogenic.txt"):
+        compare_photogenic(sys.argv[1]+"/reference_photogenic.txt", sys.argv[1]+"/photogenic.txt")
 
     powspecs = sorted(glob.glob(sys.argv[1]+"/*.ps"))
     powspecs_test = sorted(glob.glob(sys.argv[1]+"/reference_ps/*.ps"))
