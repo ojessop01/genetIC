@@ -286,10 +286,6 @@ namespace io {
         ss >> shape[i];
         shape_str = shape_str.substr(loc + 1);
       }
-      if (fortran_order) {
-        std::reverse(shape.begin(), shape.end());
-      }
-
       // load descriptor
       const size_type descr_loc = header.find("descr") + 9;
       const char endian_str = header[descr_loc];
@@ -321,6 +317,21 @@ namespace io {
       }
       data.resize(total);
       stream.read(reinterpret_cast<char *>(&data[0]), word_size * total);
+
+      if (fortran_order && shape.size() > 1) {
+        // Rearrange into C order. Copy back rather than swap, so that data's memory location does not change.
+        std::vector<Scalar> reordered(total);
+        for (size_t i = 0; i < total; ++i) {
+          size_t remainder = i, stride = total, fortran_index = 0;
+          for (size_t d = shape.size(); d-- > 0;) {
+            stride /= shape[d];
+            fortran_index += (remainder % shape[d]) * stride;
+            remainder /= shape[d];
+          }
+          reordered[i] = data[fortran_index];
+        }
+        std::copy(reordered.begin(), reordered.end(), data.begin());
+      }
     }
 
     template<typename Scalar>
