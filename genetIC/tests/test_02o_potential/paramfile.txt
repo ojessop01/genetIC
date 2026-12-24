@@ -1,0 +1,21 @@
+# Test calculating the potential
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+ns  -1
+powerlaw_amplitude 0.001
+
+random_seed	8896131
+
+outname test_1
+outdir	 ./
+outformat tipsy
+
+base_grid 50.0 16
+centre 25 25 25
+select_nearest
+calculate potential
+
+done

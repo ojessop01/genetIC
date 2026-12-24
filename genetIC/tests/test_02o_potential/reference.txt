@@ -1,0 +1,1 @@
+potential: calculated value = 1.84849e-07

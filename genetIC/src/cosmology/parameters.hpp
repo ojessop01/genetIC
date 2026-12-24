@@ -218,7 +218,7 @@ namespace cosmology {
     field.forEachFourierCell([&prefac](complex<FloatType> val, FloatType k1, FloatType k2, FloatType k3) {
       FloatType ksq = k1 * k1 + k2 * k2 + k3 * k3;
       FloatType ksq_inv = 1.0 / ksq;
-      if(k2==0.0) ksq_inv = 0.0;
+      if(ksq==0.0) ksq_inv = 0.0;
       return -prefac * val * ksq_inv;
     });
 
