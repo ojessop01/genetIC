@@ -102,6 +102,16 @@ namespace modifications {
       return grid.getCentreWrapped(this->flaggedCellsFinestGrid);
     }
 
+    //! Returns the closest cell to index for which the 4th order finite difference stencil in the given direction fits on the grid
+    /*! This only makes a difference within two cells of the edge of a zoom grid. */
+    static size_t getStencilCentre(const grids::Grid<T> &grid, size_t index, int direction) {
+      if (grid.coversFullSimulation())
+        return index;
+      auto coord = grid.getCoordinateFromIndex(index);
+      coord[direction] = std::max(2, std::min(coord[direction], int(grid.size) - 3));
+      return grid.getIndexFromCoordinateNoWrap(coord);
+    }
+
   };
 
 
@@ -221,7 +231,7 @@ namespace modifications {
         T a = -w / 12. / grid.cellSize, b = w * 2. / 3. / grid.cellSize;
 
         for (size_t i = 0; i < this->flaggedCellsFinestGrid.size(); i++) {
-          size_t index = this->flaggedCellsFinestGrid[i];
+          size_t index = this->getStencilCentre(grid, this->flaggedCellsFinestGrid[i], direction);
           ind_m1 = grid.getIndexFromIndexAndStep(index, negDirectionVector);
           ind_p1 = grid.getIndexFromIndexAndStep(index, directionVector);
           ind_m2 = grid.getIndexFromIndexAndStep(ind_m1, negDirectionVector);
@@ -365,9 +375,10 @@ namespace modifications {
             directionVector[dir] = 1;
             negDirectionVector[dir] = -1;
 
-            ind_m1 = grid.getIndexFromIndexAndStep(index, negDirectionVector);
+            size_t stencilCentre = this->getStencilCentre(grid, index, dir);
+            ind_m1 = grid.getIndexFromIndexAndStep(stencilCentre, negDirectionVector);
             ind_m2 = grid.getIndexFromIndexAndStep(ind_m1, negDirectionVector);
-            ind_p1 = grid.getIndexFromIndexAndStep(index, directionVector);
+            ind_p1 = grid.getIndexFromIndexAndStep(stencilCentre, directionVector);
             ind_p2 = grid.getIndexFromIndexAndStep(ind_p1, directionVector);
             outputData[ind_m2] += qCrossCoeff[dir] * a;
             outputData[ind_m1] += qCrossCoeff[dir] * b;
