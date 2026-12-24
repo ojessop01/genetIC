@@ -1168,6 +1168,11 @@ public:
       return;
     }
 
+    // Constructing the mapper can overwrite the flags on the coarser grids, so keep a copy to restore afterwards
+    std::vector<std::vector<size_t>> flagsOnLevels(nLevels);
+    for (size_t level = 0; level < nLevels; level++)
+      getOutputGrid(level)->getFlaggedCells(flagsOnLevels[level]);
+
     // make a basic mapper for the coarsest grid
     auto baseLevelMapper = std::shared_ptr<particle::mapper::OneLevelParticleMapper<GridDataType>>(
       new particle::mapper::OneLevelParticleMapper<GridDataType>(
@@ -1240,6 +1245,11 @@ public:
 
     if (autopad > 0) {
       pMapper = pMapper->insertIntermediateResolutionPadding(2, autopad);
+    }
+
+    for (size_t level = 0; level < nLevels; level++) {
+      getOutputGrid(level)->unflagAllCells();
+      getOutputGrid(level)->flagCells(flagsOnLevels[level]);
     }
 
   }
