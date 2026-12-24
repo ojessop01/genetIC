@@ -1,0 +1,23 @@
+# Test files without gas particles, where the empty gas block starts at a page boundary
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+Ob  0.05
+
+random_seed	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat gadget3
+
+
+gadget_num_files 5
+
+base_grid 50.0 8
+id_file zoom_ids.txt
+zoom_grid 1 16
+
+done
