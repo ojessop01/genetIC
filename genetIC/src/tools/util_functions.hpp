@@ -73,11 +73,11 @@ namespace tools {
 
   }
 
-  //! Creates a linearly spaced vector with n elments between start and end.
+  //! Creates a linearly spaced vector with n steps (i.e. n+1 elements) from start to end inclusive.
   template<typename T>
   std::vector<T> linspace(T start, T end, int n) {
     std::vector<T> array;
-    if ((n == 0) || (n == 1) || (start == end))
+    if ((n == 0) || (n == 1))
       array.push_back(end);
     else if (n > 1) {
       double step = (end - start) / (n);
