@@ -353,7 +353,7 @@ namespace grids {
         chunk_size = size;
       size_t nChunksPerSide = size_t(std::ceil(size/double(chunk_size)));
       size_t nChunks = std::pow(nChunksPerSide,3);
-      Grid<T> gridOfChunks(periodicDomainSize, nChunksPerSide, cellSize*chunk_size);
+      Grid<T> gridOfChunks(nChunksPerSide); // only used for indexing, so physical size is irrelevant
 
       // Explicit typing of this lambda seems required to prevent Clang linking error (which only shows up
       // when used in parallel, as below).
