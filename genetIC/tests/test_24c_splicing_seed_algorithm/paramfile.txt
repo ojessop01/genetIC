@@ -1,0 +1,24 @@
+# Test splicing uses the same seeding algorithm as the original field
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	5678
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat grafic
+
+base_grid 50.0 16
+
+# Splice the entire box, so the result should be identical to using random_seed 1234 directly
+centre 25 25 25
+select_cube 60
+splice 1234
+
+done
+
+dump_grid 0

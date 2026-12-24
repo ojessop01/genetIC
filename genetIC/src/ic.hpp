@@ -1686,7 +1686,7 @@ public:
     outputFields[0]->reverse();
   }
 
-  //! Splicing: fixes the flagged region, while reinitialising the exterior from a new random field
+  //! Splicing: replaces the flagged region with the random field for newSeed, drawn with the current seeding algorithm
   virtual void splice(size_t newSeed) {
     initialiseRandomComponentIfUninitialised();
     if(outputFields.size()>1)
@@ -1698,12 +1698,12 @@ public:
     }
 
     fields::OutputField<GridDataType> newField = fields::OutputField<GridDataType>(multiLevelContext, particle::species::whitenoise);
-    auto newGenerator = fields::RandomFieldGenerator<GridDataType>(newField);
+    auto newGenerator = fields::RandomFieldGenerator<GridDataType>(newField, *randomFieldGenerator);
 
     if(multiLevelContext.getNumLevels()>1)
       logging::entry(logging::level::warning) << "Splicing operations on multiple levels work, but may have edge artefacts. Use experimentally/at your own risk!" << endl;
 
-    logging::entry() << "Constructing new random field for exterior of splice" << endl;
+    logging::entry() << "Constructing new random field for splice" << endl;
     newGenerator.seed(newSeed);
     newGenerator.draw();
     logging::entry() << "Finished constructing new random field. Beginning splice operation." << endl;
