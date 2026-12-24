@@ -93,6 +93,12 @@ namespace dummyic {
     void dumpGrid(size_t /*level*/, particle::species) override {}
 
     //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
+    void dumpGridFourier(size_t /*level*/, particle::species) override {}
+
+    //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
+    void dumpVelocityX(size_t /*level*/) override {}
+
+    //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
     void dumpPS(size_t, particle::species) override {}
 
     //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
@@ -124,6 +130,9 @@ namespace dummyic {
 
     //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
     void reverseSmallK(T /*kmax*/) override {}
+
+    //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
+    void splice(size_t /*newSeed*/) override {}
 
     //! Calls to this function has no effect in a dummy IC generator, since it is only working out the mapper structure
     void importLevel(size_t /*level*/, std::string /*filename*/) override {}

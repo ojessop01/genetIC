@@ -50,10 +50,15 @@ import_level 0 dummy_file.txt
 reverse
 reverse_small_k 0.0
 
+# test that splicing is not applied
+splice 1
+
 done
 
 dump_mask
 dump_grid 0
 dump_grid 1
+dump_grid_fourier 0
+dump_vx 0
 
 
