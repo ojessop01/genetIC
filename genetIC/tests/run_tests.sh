@@ -9,7 +9,10 @@ function runtest {
   IC=${IC:-../../genetIC}
   command="$IC paramfile.txt > IC_output.txt 2>&1"
   eval "$command"
-  if [[ $? -ne 0 && "$1" != *error* ]]
+  status=$?
+  # tests of error messages (named *_error) should exit with status 1, as opposed to e.g. aborting
+  [[ "$1" == *_error ]] && expected_status=1 || expected_status=0
+  if [[ $status -ne $expected_status ]]
   then
       echo "--> TEST ERRORED"
       cat IC_output.txt
