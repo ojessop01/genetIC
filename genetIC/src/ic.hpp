@@ -1478,6 +1478,8 @@ public:
   //! Flag the nearest cell to the coordinates currently pointed at
   void selectNearest() {
     auto &grid = multiLevelContext.getGridForLevel(deepestLevel() - 1);
+    if (!grid.containsPoint(grid.wrapPoint(Coordinate<T>(x0, y0, z0))))
+      throw std::runtime_error("Cannot select the nearest cell, because the centre is outside the deepest zoom grid");
     pMapper->unflagAllParticles();
     size_t id = grid.getIndexFromPoint(Coordinate<T>(x0, y0, z0));
 #ifdef DEBUG_INFO
