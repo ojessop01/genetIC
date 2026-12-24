@@ -1,0 +1,21 @@
+# Test the transfer function is applied to all modes on a grid with an odd number of cells
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed_real_space	8896131
+camb	../camb_transfer_kmax40_z0.dat
+
+outname test_1
+outdir	 ./
+outformat grafic
+
+fix_power
+
+base_grid 50.0 17
+
+done
+
+dump_ps 0
