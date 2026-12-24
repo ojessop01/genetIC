@@ -92,28 +92,14 @@ namespace multilevelgrid {
   protected:
     //! Information in the input mask needs to be matched to a full Grafic hierarchy, potentially with virtual intermediate levels.
     void identifyLevelsOfInputMask() {
-      size_t input_level = 0;
+      // The input masks contain cell ids on the real grids, in order, so must not be matched to a virtual grid.
+      auto levelsOfRealGrids = this->multilevelgrid->getFullResolutionGrids();
+      assert(this->inputzoomParticlesAsMask.size() <= levelsOfRealGrids.size());
 
-      for (size_t level = 0; level < this->multilevelgrid->getNumLevels() - 1; level++) {
-        for (size_t i = 0; i < this->multilevelgrid->getGridForLevel(level).size3; i++) {
-
-          // Terminate calculation if all possible input masks have been found
-          if (input_level >= this->inputzoomParticlesAsMask.size()) {
-            return;
-          }
-
-          // As soon as one cell id matches, we have identified the level, so assign it.
-          if (this->isPartofInputMask(i, input_level)) {
-
-            assert(input_level < this->inputzoomParticlesAsMask.size());
-            assert(int(level)>= this->deepestLevelWithMaskedCells);
-
-            this->flaggedIdsAtEachLevel[level] = this->inputzoomParticlesAsMask[input_level];
-            this->deepestLevelWithMaskedCells = int(level);
-            input_level++;
-            break;
-          }
-        }
+      for (size_t input_level = 0; input_level < this->inputzoomParticlesAsMask.size(); input_level++) {
+        size_t level = levelsOfRealGrids[input_level];
+        this->flaggedIdsAtEachLevel[level] = this->inputzoomParticlesAsMask[input_level];
+        this->deepestLevelWithMaskedCells = int(level);
       }
     }
 
@@ -177,15 +163,6 @@ namespace multilevelgrid {
     bool isMasked(size_t id, size_t level) {
       return std::binary_search(this->flaggedIdsAtEachLevel[level].begin(),
                                 this->flaggedIdsAtEachLevel[level].end(), id);
-    }
-
-    /*! \brief Checks whether the cell at the specified level is in the mask
-        \param id - cell id to check
-        \param level - level the id corresponds to
-    */
-    bool isPartofInputMask(size_t id, size_t level) {
-      return std::binary_search(this->inputzoomParticlesAsMask[level].begin(),
-                                this->inputzoomParticlesAsMask[level].end(), id);
     }
 
   public:
