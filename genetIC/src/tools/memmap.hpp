@@ -45,6 +45,9 @@ namespace tools {
 
       size_bytes+=byte_page_offset;
 
+      if(size_bytes==0)
+        size_bytes = 1; // mmap does not allow zero-length mappings, e.g. for an empty gadget block
+
       addr_aligned = static_cast<char*>(::mmap(nullptr, size_bytes, PROT_WRITE,
           MAP_SHARED, fd, aligned_offset));
 
