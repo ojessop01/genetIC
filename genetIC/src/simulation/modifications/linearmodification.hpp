@@ -127,16 +127,17 @@ namespace modifications {
 
     /*! The modifications are normally made to the white noise field, so the covector itself needs to carry the power spectrum
      *
-     * If we are calculating this covector for e.g. the DM field rather than the white noise field, this will
-     * automatically be a null-op since we will already have set our particle species to particle::species::dm (in
-     * calculateCovectorOnAllLevels, above).
+     * The transfer function must be the one used for the output, i.e. the total matter particle::species::all (see
+     * applyPowerSpec in ic.hpp). If we are calculating this covector for the output field rather than the white noise
+     * field, this will then automatically be a null-op since we will already have set our particle species to
+     * particle::species::all (in calculateCovectorOnAllLevels, above).
      */
     void turnLocalisationCovectorIntoModificationCovector(fields::MultiLevelField<DataType> & field) const override
     {
-      field.applyTransferRatio(field.getTransferType(), particle::species::dm);
-      // Note that this does NOT update the field's own transferType to dm, which is the correct behaviour
+      field.applyTransferRatio(field.getTransferType(), particle::species::all);
+      // Note that this does NOT update the field's own transferType to all, which is the correct behaviour
       // e.g. it may be a covector that acts on whitenoise vectors, in which case we pick up a factor of the
-      // DM transfer function here (so that the output is a DM overdensity). The transferType of the covector
+      // matter transfer function here (so that the output is an overdensity). The transferType of the covector
       // refers to which type of vector it will act on.
     }
   };

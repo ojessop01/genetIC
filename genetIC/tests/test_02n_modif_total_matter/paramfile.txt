@@ -1,0 +1,25 @@
+# Test that the output satisfies a modification when the CDM and total matter transfer functions differ
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	1
+camb	../../../example/planck_2018_transfer_out.dat
+
+outname test_1
+outdir	 ./
+outformat tipsy
+
+base_grid 50.0 16
+centre 25 25 25
+select_sphere 12
+zoom_grid 2 16
+
+select_sphere 6
+modify overdensity absolute 0.1
+
+done
+
+calculate overdensity
