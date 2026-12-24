@@ -12,7 +12,7 @@ outname test_1
 outdir	 ./
 outformat grafic
 
-base_grid 70 15
+base_grid 16 14
 
 done
 
