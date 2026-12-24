@@ -71,7 +71,7 @@ protected:
   std::unique_ptr<fields::RandomFieldGenerator<GridDataType>> randomFieldGenerator; //!< Generate white noise for the output fields
   std::unique_ptr<cosmology::PowerSpectrum<GridDataType>> spectrum; //!< Transfer function data
 
-  //! Velocity offset to be added uniformly to output (default 0,0,0)
+  //! Velocity offset to be added uniformly to output, in km/s (default 0,0,0)
   Coordinate<GridDataType> velOffset;
 
   //! Gadget particle types to be generated on each level (default 1)
@@ -284,9 +284,7 @@ public:
 
   //! Sets a whole-box velocity offset in km/s -- e.g. for testing AMR sensitivity to movement relative to grid structure
   void setOffset(T vx, T vy, T vz) {
-    // convert to km a^1/2 s^-1 (gadget units internally in code)
-    T conversion = pow(cosmology.scalefactor, -0.5);
-    velOffset = {vx * conversion, vy * conversion, vz * conversion};
+    velOffset = {vx, vy, vz};
   }
 
   //! Sets the sigma8 parameter.
@@ -1066,8 +1064,10 @@ public:
     const Coordinate<GridDataType> zeroCoord;
 
     if (posOffset != zeroCoord || velOffset != zeroCoord) {
+      // convert velocity to km a^1/2 s^-1 (gadget units internally in code)
+      T conversion = pow(cosmology.scalefactor, -0.5);
       pParticleGenerator[species] = std::make_shared<OffsetGeneratorType>(pParticleGenerator[species], posOffset,
-                                                                          velOffset);
+                                                                          velOffset * conversion);
     }
   }
 
