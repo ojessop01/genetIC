@@ -278,14 +278,17 @@ namespace grids {
 
      So, if there is initially a flag at position (x0,y0,z0), and we step by (x,y,z), then
      afterwards the points (x0-x,y0-y,z0-z), (x0,y0,z0), and (x0 + x,y0 + y,z0 + z) will all
-     be flagged. Triples the number of flags, but removes any duplicates.*/
+     be flagged, except for any that are beyond the edge of a zoom grid. Up to triples the number of flags, but
+     removes any duplicates.*/
     virtual void expandFlaggedRegionInDirection(const Coordinate<int> &step) {
       size_t old_size = flags.size();
-      flags.resize(old_size * 3);
+      flags.reserve(old_size * 3);
       for (size_t i = 0; i < old_size; ++i) {
-        size_t original_cell_id = flags[i];
-        flags[i + old_size] = this->getIndexFromIndexAndStep(original_cell_id, step);
-        flags[i + old_size * 2] = this->getIndexFromIndexAndStep(original_cell_id, -step);
+        auto coord = this->getCoordinateFromIndex(flags[i]);
+        for (const auto &neighbour : {this->wrapCoordinate(coord + step), this->wrapCoordinate(coord - step)}) {
+          if (this->containsCellWithCoordinate(neighbour))
+            flags.push_back(this->getIndexFromCoordinateNoWrap(neighbour));
+        }
       }
       tools::sortAndEraseDuplicate(flags);
     }

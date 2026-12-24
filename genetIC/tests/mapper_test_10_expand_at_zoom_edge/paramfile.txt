@@ -1,0 +1,21 @@
+# Test expanding a flagged region that reaches the edge of a zoom grid
+
+outdir	 ./
+outformat gadget2
+outname test_1
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+camb	../camb_transfer_kmax40_z0.dat
+random_seed	8896131
+
+base_grid 50 16
+centre 25 25 25
+select_cube 24
+zoom_grid 2 16
+
+select_cube 23
+expand_flagged_region 2
