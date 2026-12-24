@@ -191,7 +191,7 @@ namespace io {
         throw std::runtime_error("io error: failed to open a file.");
       }
       stream << preamble << header;
-      int size = 1;
+      size_t size = 1;
       for (int i = 0; i < n_dims; ++i) { size *= shape[i]; }
       stream.write(reinterpret_cast<const char *>(data), sizeof(Scalar) * size);
     }
