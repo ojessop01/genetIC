@@ -568,6 +568,13 @@ namespace tools {
       //! FieldFourierManager specialisation to deal with Fourier transforms of complex fields.
       template<typename T>
       class FieldFourierManager<std::complex<T>, T> : public FieldFourierManagerBase<std::complex<T>, T> {
+      protected:
+        //! Returns the storage index of a mode. Negative modes wrap around this grid (not around the simulation).
+        size_t getIndexFromMode(int kx, int ky, int kz) const {
+          return this->grid.getIndexFromCoordinateNoWrap(
+            this->grid.wrapCoordinateAroundGrid(Coordinate<int>(kx, ky, kz)));
+        }
+
       public:
         //! Constructor from a complex field
         FieldFourierManager(fields::Field<std::complex<T>, T> &field) : FieldFourierManagerBase<std::complex<T>, T>(field) {
@@ -578,8 +585,8 @@ namespace tools {
         void setFourierCoefficient(int kx, int ky, int kz, const std::complex<T> &val) {
           size_t id_k, id_negk;
 
-          id_k = this->grid.getIndexFromCoordinate(Coordinate<int>(kx, ky, kz));
-          id_negk = this->grid.getIndexFromCoordinate(Coordinate<int>(-kx, -ky, -kz));
+          id_k = getIndexFromMode(kx, ky, kz);
+          id_negk = getIndexFromMode(-kx, -ky, -kz);
 
           this->field[id_k] = val;
           this->field[id_negk] = std::conj(val);
@@ -587,7 +594,7 @@ namespace tools {
 
         //! Returns the specified Fourier coefficient
         std::complex<T> getFourierCoefficient(int kx, int ky, int kz) const {
-          return this->field[this->grid.getIndexFromCoordinate(Coordinate<int>(kx, ky, kz))];
+          return this->field[getIndexFromMode(kx, ky, kz)];
         }
 
         //! Returns space required to store Fourier information (always the size of the full grid for Fourier transforms of complex fields)
