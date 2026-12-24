@@ -340,7 +340,7 @@ namespace tools {
 
             // N.B. take y loop in reverse order so that it copes with zero and nyquist kx modes naturally
             // (where we MUST copy +ve modes into -ve modes, not the opposite)
-            for (int ky = size / 2; ky > -size / 2; --ky) {
+            for (int ky = size / 2; ky >= this->largestNegativeMode; --ky) {
               std::tie(unused, loc_source) = getRealCoeffLocationAndConjugation(kx, ky, 0);
               std::tie(unused, loc_dest) = getRealCoeffLocationAndConjugation(-kx, -ky, 0);
               this->field[loc_dest] = this->field[loc_source];

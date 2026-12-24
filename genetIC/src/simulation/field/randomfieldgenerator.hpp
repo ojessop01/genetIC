@@ -253,8 +253,13 @@ namespace fields {
         // N.B. Parallel implementation produces results that are incompatible with the original serial
         // implementation
 
+        // On a grid with an even number of cells, the final shell ks = size/2 is at the Nyquist frequency and is left at
+        // zero. With an odd number of cells there are no Nyquist modes, so ks = size/2 needs to be drawn too. The
+        // historical algorithm omits it.
+        const int nShells = drawAllModes ? int((g.size + 1) / 2) : int(g.size / 2);
+
 #pragma omp parallel for schedule(dynamic)
-        for (int ks = 0; ks < int(g.size / 2); ks++) {
+        for (int ks = 0; ks < nShells; ks++) {
           gsl_rng *localRandomState = gsl_rng_alloc(randomNumberGeneratorType);
           gsl_rng_set(localRandomState, baseSeed + ks);
 #ifdef OPENMP
