@@ -116,6 +116,8 @@ namespace io {
 
         auto p = writer.getMemMap<ParticleType>(n);
 
+        // Flags the minimum-mass particles in this block. Used so that threads don't have to write to photogenic_file.
+        std::vector<char> isPhotogenic(photogenic_file.is_open() ? n : 0);
 
         begin.parallelIterate([&](size_t i, const particle::mapper::MapperIterator<GridDataType> &localIterator) {
           TipsyParticle::initialise(p[i], cosmology);
@@ -130,14 +132,15 @@ namespace io {
           p[i].vz = thisParticle.vel.z * vel_factor;
           p[i].mass = thisParticle.mass * mass_factor;
 
-#ifdef _OPENMP
-          if (thisParticle.mass == min_mass && omp_get_thread_num() == 0)
-#else
-            if(thisParticle.mass==min_mass)
-#endif
-            photogenic_file << iord + i << std::endl;
+          if (!isPhotogenic.empty())
+            isPhotogenic[i] = (thisParticle.mass == min_mass);
 
         }, n);
+
+        for (size_t i = 0; i < isPhotogenic.size(); ++i) {
+          if (isPhotogenic[i])
+            photogenic_file << iord + i << "\n";
+        }
 
         iord += n;
 
