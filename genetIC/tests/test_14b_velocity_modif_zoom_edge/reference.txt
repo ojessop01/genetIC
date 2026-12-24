@@ -1,0 +1,2 @@
+vx: calculated value = -126.539
+vz: calculated value = 101.493
