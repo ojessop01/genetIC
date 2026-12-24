@@ -30,7 +30,7 @@ function runtest {
     then
         echo "TEST FAILED"
         cat IC_output.txt
-        exit
+        exit 1
     fi
     cd ..
     echo "Testing output"
