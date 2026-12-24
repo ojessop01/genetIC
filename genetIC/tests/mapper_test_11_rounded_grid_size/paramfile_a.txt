@@ -1,0 +1,18 @@
+# Test mapping with a grid for which (boxsize/n)*n differs from boxsize due to rounding
+
+outdir	 ./
+outformat gadget2
+outname test_1
+
+Om  0.279
+Ol  0.721
+s8  0.817
+zin	99
+
+camb	../camb_transfer_kmax40_z0.dat
+random_seed	8896131
+
+base_grid 50 22
+centre 2 25 25
+select_sphere 6
+zoom_grid 2 22

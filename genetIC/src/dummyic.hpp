@@ -66,7 +66,8 @@ namespace dummyic {
         if (underlyingGrid->size != nside)
           throw std::runtime_error("Trying to match particles between incompatible simulation setups (wrong grid n)");
 
-        if (underlyingGrid->thisGridSize != gridSize)
+        // compare cell sizes, since thisGridSize is subject to rounding
+        if (underlyingGrid->cellSize != gridSize / nside)
           throw std::runtime_error(
               "Trying to match particles between incompatible simulation setups (wrong grid size)");
 
