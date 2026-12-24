@@ -1,0 +1,1 @@
+Error "Cannot select the nearest cell, because the centre is outside the deepest zoom grid" on line 21 ("select_nearest")
