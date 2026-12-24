@@ -212,8 +212,11 @@ namespace fields {
     auto & operator=(Field<DataType, CoordinateType> &&move) {
       assert(move.pGrid == pGrid);
       std::swap(data, move.data);
-      assert(data.size() == this->fourierManager->getRequiredDataSize());
       fourier = move.fourier;
+      // FFTW plans are tied to the location of the data, so any that exist for either field are now invalid
+      fourierManager = std::make_shared<FourierManager>(*this);
+      move.fourierManager = std::make_shared<FourierManager>(move);
+      assert(data.size() == this->fourierManager->getRequiredDataSize());
       return *this;
     }
 
