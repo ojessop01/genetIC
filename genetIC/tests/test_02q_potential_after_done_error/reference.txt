@@ -1,0 +1,1 @@
+Error "Cannot create potential, velocity or angular momentum covector for recombined fields (i.e. after output generation is complete)" on line 22 ("calculate potential")

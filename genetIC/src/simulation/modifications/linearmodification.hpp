@@ -57,6 +57,15 @@ namespace modifications {
     }
 
   protected:
+    //! Throws an error if a covector that requires solving the Poisson equation can't be calculated.
+    /*! We need to use the Fourier filters to calculate the multi-level Poisson solution. Once Fourier modes are combined
+     * on zoom grids, there is no simple way to get the potential.
+     */
+    void checkCanSolvePoisson() const {
+      if(this->underlying.getLevelsAreCombined())
+        throw std::runtime_error("Cannot create potential, velocity or angular momentum covector for recombined fields (i.e. after output generation is complete)");
+    }
+
     std::shared_ptr<fields::ConstraintField<DataType>> covector; //!< Linear modification can be described as covectors.
     std::vector<size_t> flaggedCellsFinestGrid; //!< Linear modifications only use high-res information and extrapolate from there.
 
@@ -162,6 +171,7 @@ namespace modifications {
 
     //! Converts the density into a potential, but otherwise will just average over the flagged cells
     void turnLocalisationCovectorIntoModificationCovector(fields::MultiLevelField<DataType> & field) const override {
+      this->checkCanSolvePoisson();
       // TODO: combine these operations to make more efficient
       OverdensityModification<DataType,T>::turnLocalisationCovectorIntoModificationCovector(field);
       for(size_t level=0; level<field.getNumLevels(); ++level) {
@@ -288,10 +298,7 @@ namespace modifications {
 
     //! Converts (in-place) from a overdensity covector to a velocity covector
     void turnLocalisationCovectorIntoModificationCovector(fields::MultiLevelField<DataType> & field) const override {
-      if(this->underlying.getLevelsAreCombined())
-        throw std::runtime_error("Cannot create velocity covector for recombined fields (i.e. after output generation is complete)");
-      // Note on the above exception: the problem is that we need to use the Fourier filters to calculate the
-      // multi-level Poisson solution. Once Fourier modes are combined on zoom grids, there is no simple way to get the potential.
+      this->checkCanSolvePoisson();
       OverdensityModification<DataType,T>::turnLocalisationCovectorIntoModificationCovector(field);
       this->computeVelocity(field, this->direction);
     }
@@ -384,6 +391,7 @@ namespace modifications {
 
   public:
     void turnLocalisationCovectorIntoModificationCovector (fields::MultiLevelField<DataType> & field) const override {
+      this->checkCanSolvePoisson();
       OverdensityModification<DataType,T>::turnLocalisationCovectorIntoModificationCovector(field);
 
       field.toFourier();
