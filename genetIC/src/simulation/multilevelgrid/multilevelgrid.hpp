@@ -429,14 +429,18 @@ namespace multilevelgrid {
       newStack.clear();
       size_t deepest_coarse = this->deepestCoarseGrid();
       assert(deepest_coarse < nLevels);
-      Coordinate<T> offset;
 
-      for (size_t level = 0; level <= deepest_coarse; ++level) {
-        auto centeredCoarse = std::make_shared<grids::CenteredGrid<T>>(this->pGrids[level], pointToCenterOnto);
-        newStack.addLevel(centeredCoarse);
-        offset = centeredCoarse->getPointOffset();
+      // The offset is a whole number of cells on the coarsest level, and all other levels must be shifted by the same
+      // distance to stay aligned with it.
+      auto centeredCoarsest = std::make_shared<grids::CenteredGrid<T>>(this->pGrids[0], pointToCenterOnto);
+      newStack.addLevel(centeredCoarsest);
+      Coordinate<T> offset = centeredCoarsest->getPointOffset();
+
+      for (size_t level = 1; level <= deepest_coarse; ++level) {
+        int ratio = tools::getRatioAndAssertInteger(this->pGrids[0]->cellSize, this->pGrids[level]->cellSize);
+        newStack.addLevel(std::make_shared<grids::CenteredGrid<T>>(this->pGrids[level],
+                                                                   centeredCoarsest->getCellOffset() * ratio));
       }
-
 
       for (size_t level = deepest_coarse + 1; level < nLevels; ++level) {
         auto offsetFine = std::make_shared<grids::OffsetGrid<T>>(this->pGrids[level], offset.x, offset.y, offset.z);
