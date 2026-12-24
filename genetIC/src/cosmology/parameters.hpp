@@ -41,9 +41,8 @@ namespace cosmology {
       return cosmo.TCMB / cosmo.scalefactor;
   }
 
-  //! Specific internal energy of the gas in the initial conditions, physical, in km^2 s^-2.
-  //! Gadget and SWIFT read InternalEnergy from ICs as the physical value (SWIFT converts it to comoving itself,
-  //! u_comoving = a^(3(gamma-1)) u_IC), so no scale-factor factor is applied here.
+  //! Estimate the specific internal energy of gas in the initial conditions, in km^2 s^-2.
+  //! This is the physical value, as expected by Gadget and SWIFT, i.e. there should not be any factors of a.
   template<typename FloatType>
   FloatType getInternalEnergy(const CosmologicalParameters<FloatType> &cosmo) {
     FloatType H_mass_fraction = 0.76; // Hydrogen mass fraction

@@ -1,0 +1,2 @@
+# 1.5 k T / (mu m_p) in km^2 s^-2, for a neutral H + He gas at T = 2.725 K (1+z)^2 / 150
+1.84445
