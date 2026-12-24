@@ -1,0 +1,23 @@
+# Test commands that change the gas particles, when these are issued after the grids are defined
+
+Ol  0.721
+s8  0.817
+zin	99
+
+random_seed	8896131
+
+outname test_1
+outdir	 ./
+outformat gadget2
+
+Ob  0.05
+base_grid 50.0 8
+centre 25 25 25
+select_sphere 8
+zoom_grid 2 8
+
+baryons_all_levels
+Om  0.279
+camb	../camb_transfer_kmax40_z0.dat
+
+done

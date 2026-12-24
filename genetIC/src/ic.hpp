@@ -229,6 +229,8 @@ public:
   //!\brief Sets the matter density fraction to in.
   void setOmegaM0(T in) {
     cosmology.OmegaM0 = in;
+    // The gas fraction may have changed:
+    updateParticleMapper();
   }
 
   //!\brief Sets the temperature of the CMB today to in.
@@ -280,6 +282,7 @@ public:
   //! Enables outputting baryons on all levels, rather than only the deepest level.
   void setBaryonsOnAllLevels() {
     this->baryonsOnAllLevels = true;
+    updateParticleMapper();
   }
 
   //! Sets a whole-box velocity offset in km/s -- e.g. for testing AMR sensitivity to movement relative to grid structure
